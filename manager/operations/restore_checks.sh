@@ -73,7 +73,13 @@ cb_svc_nginx() (
     nginx_preflight "$tmp/${SITE##*/}" "$tmp/main" "$bark" || exit 1
 )
 cb_light_live_agh() {
-    systemctl is-active --quiet AdGuardHome && light_agh_check "$1$AGH_CONF"
+    local AGH_CONF=$1$AGH_CONF DOMAIN
+    systemctl is-active --quiet AdGuardHome && light_agh_check "$AGH_CONF" || return 1
+    # 使用恢复点的目标，避免依赖当前菜单或尚未发布的配置。只向本机 AGH 查询。
+    DOMAIN=$(jq -er '.DOMAIN | strings | select(length>0)' "$2$STATE_DIR/settings.json") || return 1
+    if agh_health light 2>/dev/null; then return 0; fi
+    # 目标可能被自定义过滤或仅有 AAAA 记录，沿用管理面板的备用探测域名。
+    [[ ${DOMAIN,,} != example.com ]] && DOMAIN=example.com agh_health light 2>/dev/null
 }
 # 轻量模式没有反代和证书。按同一份管理参数生成期望的入口，避免把完整模式的回落、TLS 等带回本机。
 cb_light_inbounds() (
@@ -88,18 +94,18 @@ cb_light_inbounds() (
     render_dns >"$STAGE/dns" && jq -es 'length==2 and .[0]==.[1]' "$STAGE/dns" "$src$CONF/11_dns.json" >/dev/null ||
         die 'Xray DNS 与轻量模式管理参数不匹配。'
     dns=$(jq -ce '.dns' "$STAGE/dns") || exit 1
-    impact=$(dns_agh_impact "$dns" 53335) || die '无法核对 Xray DNS。'
+    impact=$(dns_agh_impact "$dns" 53335 light) || die '无法核对 Xray DNS。'
     if [[ $impact == none ]]; then return 0; fi
     if [[ $scope == *' agh '* ]]; then
         # 联合恢复由 cb_svc_agh 校验候选配置。已有主机还需按服务计划区分停用和恢复时暂停。
         if [[ $host == live ]]; then printf '%s\n' "$impact" >"$STAGE/agh-impact" || exit 1; fi
-    elif [[ $host == live ]] && cb_light_live_agh "$cb_host"; then
+    elif [[ $host == live ]] && cb_light_live_agh "$cb_host" "$src"; then
         # 本次不会改动 AGH，它不在服务操作清单里，确认后需单独复查。
         printf '%s\n' "$impact" >"$STAGE/live-agh" || exit 1
     elif [[ $impact == shared ]]; then
         ui_warn 'Xray 引用了本机 AdGuard Home，未确认其可用，请核对备用 DNS。'
     else
-        die 'Xray DNS 依赖本机 AdGuard Home，请同时恢复此组件或改选含可用备用 DNS 的恢复点。'
+        die 'Xray DNS 依赖本机 AdGuard Home，请检查服务和本机解析，同时恢复此组件或改选含可用备用 DNS 的恢复点。'
     fi
 )
 cb_svc_xray() (

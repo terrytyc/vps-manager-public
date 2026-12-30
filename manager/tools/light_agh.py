@@ -6,6 +6,73 @@ import os
 import subprocess
 import sys
 from urllib.parse import urlsplit
+
+LIGHT_HOSTS = {'127.0.0.1', 'localhost'}
+DEFAULT_PORTS = {'plain': 53, 'https': 443, 'tls': 853, 'quic': 853}
+
+
+def numeric_host(value):
+    address = ipaddress.ip_address(value)
+    if address.version == 6 and address.ipv4_mapped:
+        return address.ipv4_mapped
+    return address
+
+
+def upstreams(servers):
+    """Use the same Xray endpoint for listener removal and fallback checks."""
+    for item in servers:
+        server = {'address': item} if isinstance(item, str) else item
+        if server.get('enabled') is False:
+            continue
+        address = server['address']
+        if '://' not in address:
+            if address.count(':') > 1 and not address.startswith('['):
+                address = '[' + address + ']'
+            address = '//' + address
+        target = urlsplit(address)
+        scheme = target.scheme.removesuffix('+local')
+        if scheme in ('', 'tcp', 'udp'):
+            scheme = 'plain'
+        elif scheme == 'h3':
+            scheme = 'https'
+        name = (target.hostname or '').lower().rstrip('.')
+        try:
+            name = str(numeric_host(name))
+        except ValueError:
+            pass  # Never resolve an unknown hostname.
+        port = target.port or int(server.get('port') or DEFAULT_PORTS.get(scheme, 0))
+        general = not server.get('domains') and server.get('skipFallback') is not True
+        yield scheme, name, port, general
+
+
+def dns_impact(draft, port, mode):
+    hosts = LIGHT_HOSTS if mode == 'light' else LIGHT_HOSTS | {'::1'}
+    local_general = other_general = local_rule = False
+    for scheme, name, number, general in upstreams(draft['servers']):
+        local = scheme == 'plain' and name in hosts and number == port
+        if general:
+            if local:
+                local_general = True
+            else:
+                other_general = True
+        elif local:
+            local_rule = True
+    if local_general and not other_general:
+        return 'only'
+    if local_rule and (draft.get('disableFallbackIfMatch') is True or draft.get('disableFallback') is True):
+        return 'rule'
+    return 'shared' if local_general or local_rule else 'none'
+
+
+# A new machine can preview DNS rules before python3-yaml is available.
+if sys.argv[2] == 'impact':
+    try:
+        with os.fdopen(3) as stream:
+            print(dns_impact(json.load(stream), int(sys.argv[1]), sys.argv[3]))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError):
+        sys.exit(1)
+    sys.exit()
+
 if len(sys.argv) == 4 and sys.argv[3]:
     sys.path.append(sys.argv[3])
 import yaml
@@ -23,7 +90,7 @@ def local_addresses():
     try:
         rows = json.loads(subprocess.check_output(['ip', '-j', 'address', 'show'],
                                                   stderr=subprocess.DEVNULL, timeout=3))
-        addresses = {ipaddress.ip_address(a['local']) for row in rows for a in row.get('addr_info', [])}
+        addresses = {numeric_host(a['local']) for row in rows for a in row.get('addr_info', [])}
         if addresses:
             return addresses
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, AttributeError):
@@ -35,7 +102,7 @@ def bound_locally(name, binds):
     if name == 'localhost':
         return any(b.is_loopback or b.is_unspecified for b in binds)
     try:
-        upstream_ip = ipaddress.ip_address(name)
+        upstream_ip = numeric_host(name)
     except ValueError:
         return False
     if upstream_ip in binds:
@@ -49,13 +116,13 @@ def check_dns_change(config, servers, previous_domain):
     dns, tls = config['dns'], config['tls']
     listeners = {}
     try:
-        binds = {ipaddress.ip_address(host) for host in dns['bind_hosts']}
+        binds = {numeric_host(host) for host in dns['bind_hosts']}
         if dns.get('serve_plain_dns', True):
             listeners['plain'] = int(dns['port']), binds
         if tls.get('enabled'):
             if tls.get('port_https'):
                 web = urlsplit('//' + config['http']['address'])
-                listeners['https'] = int(tls['port_https']), {ipaddress.ip_address(web.hostname)}
+                listeners['https'] = int(tls['port_https']), {numeric_host(web.hostname)}
             for scheme, field in [('tls', 'port_dns_over_tls'), ('quic', 'port_dns_over_quic')]:
                 if tls.get(field):
                     listeners[scheme] = int(tls[field]), binds
@@ -63,33 +130,14 @@ def check_dns_change(config, servers, previous_domain):
             raise ValueError
     except (KeyError, TypeError, ValueError):
         sys.exit('无法确认 AdGuard Home 原 DNS 监听地址和端口，请核对后再切换。')
-    tls_name = (tls.get('server_name') or previous_domain).lower().rstrip('.')
-    for item in servers:
-        server = {'address': item} if isinstance(item, str) else item
-        if server.get('enabled') is False:
+    known_names = {name.lower().rstrip('.') for name in (tls.get('server_name'), previous_domain) if name}
+    for scheme, name, port, _ in upstreams(servers):
+        if scheme not in listeners or port != listeners[scheme][0]:
             continue
-        address = server['address']
-        if '://' not in address:
-            if address.count(':') > 1 and not address.startswith('['):
-                address = '[' + address + ']'
-            address = '//' + address
-        target = urlsplit(address)
-        scheme = target.scheme.removesuffix('+local')
-        if scheme in ('', 'tcp', 'udp'):
-            scheme = 'plain'
-        elif scheme == 'h3':
-            scheme = 'https'
-        if scheme not in listeners:
-            continue
-        port, hosts = listeners[scheme]
-        default_port = {'plain': 53, 'https': 443, 'tls': 853, 'quic': 853}[scheme]
-        if (target.port or int(server.get('port') or default_port)) != port:
-            continue
-        name = (target.hostname or '').lower().rstrip('.')
-        if scheme == 'plain' and port == 53335 and name in ('127.0.0.1', 'localhost'):
+        if scheme == 'plain' and port == 53335 and name in LIGHT_HOSTS:
             continue
         # No DNS lookup here. An unrelated name using the same port is not evidence of a dependency.
-        if (scheme != 'plain' and name and name == tls_name) or bound_locally(name, hosts):
+        if name in known_names or bound_locally(name, listeners[scheme][1]):
             sys.exit(f'Xray DNS 仍指向 AdGuard Home 的原监听（端口 {port}），未切换。'
                      '请先在 2 → 3 → 5 改用可用的备用 DNS，切换后可改为 tcp+local://127.0.0.1:53335。')
 
@@ -119,5 +167,5 @@ try:
               and tls['enabled'] is False and not any(tls.get(k) for k in
                   ('force_https','certificate_path','private_key_path','certificate_chain','private_key'))):
         raise ValueError
-except (OSError, yaml.YAMLError, ValueError, KeyError, TypeError, AttributeError):
+except (OSError, yaml.YAMLError, ValueError, KeyError, TypeError, AttributeError, OverflowError):
     sys.exit('轻量模式需要本机 AdGuard Home，面板 127.0.0.1:3000，DNS 127.0.0.1:53335，关闭 TLS。')

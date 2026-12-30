@@ -28,7 +28,7 @@ lock_manager() {
         case $kind in
             urgent) return 75 ;;
             write) die '管理任务正在执行，请稍后重试' ;;
-            read) die '等待 3 秒后仍有维护或配置操作正在执行，请稍后重试' ;;
+            read) die '等待 3 秒后管理锁仍被占用，其他检查、维护或配置操作正在执行，请稍后重试' ;;
             *) log "等待管理锁 ${wait} 秒超时"; return 75 ;;
         esac
     fi

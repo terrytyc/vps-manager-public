@@ -1,6 +1,12 @@
 encode() { jq -rn --arg s "$1" '$s|@uri'; }
-# 整条链接按单个字节段编码，兼容对混合编码段支持不完整的扫码器。
-client_qr_encode() { printf %s "$1" | qrencode -8 -t ANSIUTF8; }
+# 优先使用单个字节段，兼容对混合编码段支持不完整的扫码器。
+# 超过版本 40、纠错等级 L 的 2953 字节上限时，自动分段仍可能容纳较长的数字路径。
+client_qr_encode() {
+    local LC_ALL=C
+    local -a mode=(-8)
+    if ((${#1}>2953)); then mode=(); fi
+    printf %s "$1" | qrencode "${mode[@]}" -t ANSIUTF8
+}
 node() {
     local UI_LABEL_WIDTH=10 name=$1 p=$2 transport=$3 security=$4 path=${5-} query uri
     local flow=${6:-xtls-rprx-vision} sr_format=${sr_format:-0}

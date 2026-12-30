@@ -22,6 +22,32 @@ daily_switch_info() {
     printf -v "$2" '%s' "$item_title"
     printf -v "$3" '%s' "$item_key"
 }
+# 所有项目都关闭时，先在草稿中选择项目。只有统一时间页可以显式接管独立任务。
+daily_pick_items() {
+    local UI_FOCUS='' op number key label mark last=8
+    local -a UI_ITEMS=([0]=取消并返回 [9]=预览并确认)
+    if declare -F light_installed >/dev/null && light_installed; then last=6; fi
+    while :; do
+        for ((number=3;number<=last;number++)); do
+            daily_switch_info "$number" label key
+            mark=0
+            if [[ ${!key} == true ]]; then mark=1; fi
+            UI_ITEMS[number]="$(ui_mark "$mark") $label"
+        done
+        ui_multi op '自动更新计划 > 选择维护项目' '  勾选需要启用的项目，确认前不更改计划。'
+        case $op in
+            [3-8])
+                ((op<=last)) || continue
+                daily_switch_info "$op" label key
+                if [[ ${!key} == true ]]; then printf -v "$key" false
+                elif daily_require_installed "$key"; then printf -v "$key" true
+                else ui_pause; fi ;;
+            9) if daily_enabled; then return 0; fi
+               ui_feedback '请至少勾选一项维护项目。' ;;
+            0) return 1 ;;
+        esac
+    done
+}
 daily_toggle() {
     local switch_label key at previous before old new remaining mode='' next
     daily_edit_load || return 1
@@ -78,7 +104,7 @@ daily_toggle() {
     log '维护计划已保存。'
 }
 daily_off_warning() {
-    ui_warn '每日维护待核对。项目均已关闭，如有残留的受管任务，核对后可执行 bash /root/config_xray.sh --schedule 03:15 none 清理。'
+    ui_warn '每日维护待核对。项目均已关闭，请在 5 → 3 → 2 选择项目并确认接管。仅需清理残留任务时，核对后可执行 bash /root/config_xray.sh --schedule 03:15 none。'
 }
 daily_ui() {
     local UI_FOCUS=''

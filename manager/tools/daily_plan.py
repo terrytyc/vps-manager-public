@@ -182,3 +182,7 @@ with open(src,'rb') as tab, open(src+'.managed','wb') as managed, open(src+'.lea
         else:
             seen.add(key)
     sys.stdout.buffer.writelines(leading)
+# 提示接管影响时只需要任务类别，不能把 root 任务原文带到界面。
+if seen - {'daily'}:
+    with open(src+'.independent', 'w') as info:
+        print(*sorted(seen - {'daily'}), file=info)

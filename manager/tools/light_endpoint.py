@@ -50,32 +50,64 @@ def check(server, host):
         if endpoint[0] != endpoints[0][0]:
             endpoints.insert(1, endpoints.pop(i))
             break
+    import asyncio
+    asyncio.run(connect(endpoints, context, host, deadline))
+
+
+async def connect(endpoints, context, host, deadline):
+    """Race at most two validated addresses of the same host, including TLS."""
+    import asyncio
+
+    pending = iter(enumerate(endpoints))
     no_h2 = False
-    for i, (family, kind, proto, remote) in enumerate(endpoints):
-        start = time.monotonic()
-        remaining = deadline - start
-        if remaining <= 0:
-            break
-        # Give the preferred pair time for TCP + TLS without starving later
-        # answers. Even after slow resolution, leave room for the next family.
-        fair_share = remaining / (len(endpoints) - i)
-        if i < 2:
-            fair_share = max(fair_share, min(2, remaining / 2))
-        budget = min(5, fair_share)
-        try:
-            with socket.socket(family, kind, proto) as raw:
-                raw.settimeout(budget)
-                raw.connect(remote)
-                handshake = start + budget - time.monotonic()
-                if handshake <= 0:
-                    continue
-                raw.settimeout(handshake)
-                with context.wrap_socket(raw, server_hostname=host) as connection:
-                    if connection.selected_alpn_protocol() == 'h2':
-                        return
+
+    async def worker(delay):
+        nonlocal no_h2
+        if delay:
+            await asyncio.sleep(delay)
+        for i, (family, _, proto, remote) in pending:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            # Reserve time for later pairs if both preferred addresses time out.
+            # TCP and TLS share a slot.
+            rounds = (len(endpoints) - i + 1) // 2
+            budget = min(5, remaining / rounds)
+            if i < 2:
+                budget = max(budget, min(2, remaining / 2))
+            try:
+                async with asyncio.timeout(budget):
+                    _, writer = await asyncio.open_connection(
+                        remote[0], remote[1], family=family, proto=proto,
+                        ssl=context, server_hostname=host)
+                try:
+                    tls = writer.get_extra_info('ssl_object')
+                    if tls is None:
+                        continue
+                    if tls.selected_alpn_protocol() == 'h2':
+                        return True
                     no_h2 = True
-        except OSError:
-            continue
+                finally:
+                    # This probe sends no application data. Do not accumulate
+                    # transports waiting for TLS close_notify on failed ALPN.
+                    writer.transport.abort()
+            except OSError:
+                continue
+        return False
+
+    tasks = [asyncio.create_task(worker(0))]
+    if len(endpoints) > 1:
+        # A slow resolver may leave less than the usual stagger interval.
+        delay = min(.25, max(0, deadline - time.monotonic()) / 2)
+        tasks.append(asyncio.create_task(worker(delay)))
+    try:
+        for result in asyncio.as_completed(tasks):
+            if await result:
+                return
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
     if no_h2:
         sys.exit('目标未协商 HTTP/2，请更换已授权的 HTTPS 站点。')
     raise OSError

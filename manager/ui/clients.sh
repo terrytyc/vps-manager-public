@@ -112,7 +112,7 @@ clients() {
 # ANSIUTF8 每列用一个空格或方块字符，包含静区。按实际编码结果和提示折行计算尺寸。
 client_qr_view() {
     local note=$1 count=${#qr_links[@]} pos=0 cached=-1 detail=0 REPLY rc
-    local image='' line width=0 height=0 header prompt rows
+    local image='' line width=0 height=0 header prompt rows min_width_rows
     while :; do
         if ((pos!=cached)); then
             cached=$pos
@@ -129,26 +129,29 @@ client_qr_view() {
         header="$((pos+1))/$count  ${qr_titles[pos]}"
         prompt='Esc 返回'
         if ((count>1)); then prompt="↑↓ 翻页  $prompt"; fi
-        if [[ -n $note ]]; then printf '%s\n' "$note"; fi
         if ((detail)) || ((width==0)); then
+            printf '%s\n%s\n' "${qr_details[pos]}" "${qr_links[pos]}"
             if ((width==0)); then ui_warn '二维码生成失败，请复制链接。'
             else prompt="D 二维码  $prompt"; fi
-            printf '%s\n%s\n' "${qr_details[pos]}" "${qr_links[pos]}"
         else
             prompt="D 链接  $prompt"
-            rows=$height
+            # 提示中的行数按二维码宽度计算。当前窗口更宽时，实际折行可能更少。
+            rows=$height min_width_rows=$height
             for line in "$header" "$prompt" "$note"; do
                 [[ -n $line ]] || continue
-                ui_physical_rows "$line" "$UI_COLS"
+                ui_physical_rows "$line" "$width"
+                min_width_rows=$((min_width_rows+UI_LINE_ROWS))
+                if ((UI_COLS>width)); then ui_physical_rows "$line" "$UI_COLS"; fi
                 rows=$((rows+UI_LINE_ROWS))
             done
             printf '%s\n' "$header"
             if ((UI_COLS<width || UI_ROWS<rows)); then
-                ui_warn "窗口太小，二维码至少需要 ${width} 列 × ${rows} 行。请放大窗口或按 D 查看链接。"
+                ui_warn "窗口太小，二维码至少需要 ${width} 列 × ${min_width_rows} 行。请放大窗口或按 D 查看链接。"
             else
                 printf '%s\n' "$image"
             fi
         fi
+        if [[ -n $note ]]; then printf '%s\n' "$note"; fi
         printf '%s' "$prompt"
         while :; do
             if ui_key -t 0.5; then break; else rc=$?; fi

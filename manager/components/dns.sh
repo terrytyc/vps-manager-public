@@ -16,29 +16,20 @@ render_dns() {
 }
 
 dns_agh_impact() {
-    jq -er --arg port "$2" '
-        def own:
-            ((.port // 53)|tostring) as $p |
-            (.address | ascii_downcase | sub("^(tcp|udp)([+]local)?://";"") | sub("/$";"")) as $host |
-            ["localhost","127.0.0.1","[::1]","::1"] |
-            any(.[]; .+":"+$port==$host or (.==$host and $p==$port));
-        [.servers[] | if type=="string" then {address:.} else . end | select(.enabled!=false) |
-            {local:own, general:(((.domains // [])|length)==0 and .skipFallback!=true)}] as $all |
-        if any($all[]; .local and .general) and all($all[]; (.general|not) or .local) then "only"
-        elif any($all[]; .local and (.general|not)) and .disableFallbackIfMatch==true then "rule"
-        elif any($all[]; .local) then "shared"
-        else "none" end' <<<"$1" 2>/dev/null
+    # 与转换预检共用 URL 和 IP 解析。轻量模式的 AGH 只监听 IPv4 回环。
+    light_agh_tool "$2" impact "${3:-${MODE:-full}}" 3<<<"$1"
 }
 
 # 停用或移除 AdGuard Home 前检查 Xray 真正会查询的服务器。自选安装以即将发布的草稿为准。
 dns_agh_preflight() {
-    local mode=${1:-live} port=53335 endpoint dns strategy impact
+    local mode=${1:-live} port=53335 endpoint dns strategy impact profile=${MODE:-full}
     if [[ $mode == live ]]; then
         if xray_intentionally_absent || [[ ! -e $CONF/11_dns.json && ! -e $CONF/01_reality_vision_443.json ]]; then
             return 0
         fi
         dns=$(jq -ce '.dns' "$CONF/11_dns.json" 2>/dev/null) || dns=''
         strategy=$(outbound_strategy "$CONF" 2>/dev/null) || strategy=''
+        if light_installed; then profile=light; fi
     else
         strategy=$DOMAIN_STRATEGY
         # 新机可在没有 jq 的情况下选用内置 DNS。自定义编辑器已准备临时 jq。
@@ -49,7 +40,7 @@ dns_agh_preflight() {
         dns=$(render_dns | jq -ce '.dns') || die '无法核对 Xray DNS 草稿，请检查分流设置。'
     fi
     if [[ -s ${AGH_CONF:-} ]] && endpoint=$(agh_admin_data endpoint 2>/dev/null); then port=${endpoint##* }; fi
-    impact=$(dns_agh_impact "$dns" "$port") || impact=unknown
+    impact=$(dns_agh_impact "$dns" "$port" "$profile") || impact=unknown
     case $impact in
         only)
             ui_danger "Xray 的通用 DNS 全部依赖本机 AdGuard Home（$port）。"

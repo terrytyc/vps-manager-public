@@ -303,7 +303,14 @@ daily_commit() (
         cp -- "$file" "$d/settings.old" || exit 1
     fi
     daily_plan "$d" "${2:-}" || exit 1
-    if [[ ${2:-} != adopt ]]; then daily_plan_clean "$d" || exit 1; fi
+    if [[ ${2:-} != adopt ]]; then daily_plan_clean "$d" || exit 1
+    elif [[ -n ${3:-} ]]; then
+        # 菜单只接管确认时看到的任务。独立任务变化不会反映在统一维护时间里。
+        cmp -s "$3/before" "$d/before" || die '原计划已被修改，请重新确认'
+        if [[ -e $3/old || -e $d/old ]]; then
+            cmp -s "$3/old" "$d/old" || die '原计划已被修改，请重新确认'
+        fi
+    fi
     if daily_enabled; then
         # 只改项目时沿用核验过的命令。不能顺带把旧版固定服务器时间改为北京时间。
         if [[ ${2:-} == items ]]; then
@@ -400,6 +407,11 @@ daily_disable() {
     # 最后一项停用后保留全关状态。仅明确卸载整套管理设置时删除该文件。
     daily_commit "$at" items
 }
+daily_adopt() {
+    daily_require_components || return 1
+    daily_commit "$1" adopt "${2:-}" || return 1
+    daily_summary
+}
 set_schedule() {
     local target=$1 selected=${2:-} item
     if [[ -n $selected ]]; then daily_load || return 1
@@ -420,7 +432,5 @@ set_schedule() {
     elif ! daily_enabled; then
         die '所有维护项目均已关闭，请先选择需要启用的项目'
     fi
-    daily_require_components || return 1
-    daily_commit "$target" adopt || return 1
-    daily_summary
+    daily_adopt "$target"
 }

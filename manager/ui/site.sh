@@ -130,15 +130,18 @@ updates_bark_ui() {
 }
 
 
-schedule_prompt() {
-    local at old before prompt='保存新的维护时间？'
+schedule_prompt() (
+    local at old before draft independent prompt='保存新的维护时间？'
     old=$(xm_schedule_time adopt) || old=''
     at=${old:-03:15}
     ask at '统一维护时间（北京时间 HH:MM）'
     [[ $at =~ ^([01][0-9]|2[0-3]):[0-5][0-9]$ ]] || die '时间格式应为 HH:MM'
     daily_edit_load || return 1
-    daily_enabled || die '请先启用至少一项更新'
     before=$(daily_json)
+    draft=$(mktemp -d "$WORK/schedule.XXXXXXXX") || return 1
+    trap 'rm -rf -- "$draft"' EXIT
+    daily_plan "$draft" adopt || return 1
+    if ! daily_enabled; then daily_pick_items || return 0; fi
     if [[ $old == "$at" ]]; then
         if daily_verify current >/dev/null 2>&1; then ui_feedback '维护时间未改变。'; return 0; fi
         ui_row 每日维护 "$at（北京时间）" '计划需要修复或合并'
@@ -148,13 +151,26 @@ schedule_prompt() {
     fi
     ui_row 启用项目 "$(daily_items)"
     if [[ $DAILY_OS == true ]]; then log '系统要求重启时，维护结束后会自动重启。'; fi
+    if [[ -s $draft/before.independent ]]; then
+        independent=$(<"$draft/before.independent")
+        if [[ $independent == *acme* ]]; then
+            if [[ $DAILY_ACME == true ]]; then ui_row '独立 ACME 任务' '改由统一计划检查续期'
+            else ui_warn '将移除独立 ACME 任务，未启用自动续期检查。'; fi
+        fi
+        if [[ $independent == *os* ]]; then
+            if [[ $DAILY_OS == true ]]; then ui_row '独立系统更新' '改由统一计划执行'
+            else ui_warn '将移除独立系统更新任务，未启用自动系统更新。'; fi
+        fi
+        prompt='确认接管以上独立任务并保存统一计划？'
+    fi
     yesno "$prompt" n || { ui_feedback "已取消，维护时间未改变。"; return 0; }
     ui_report
     lock_manager
-    daily_edit_load || return 1
-    [[ $(xm_schedule_time adopt || :) == "$old" && $(daily_json) == "$before" ]] || die '原计划已被修改，请重新确认'
-    set_schedule "$at"
-}
+    # 复读原开关时不能覆盖本次在内存中勾选的项目。
+    (daily_edit_load && [[ $(xm_schedule_time adopt || :) == "$old" && $(daily_json) == "$before" ]]) ||
+        die '原计划已被修改，请重新确认'
+    daily_adopt "$at" "$draft"
+)
 require_v2() {
     if [[ ${1:-} == site ]] && light_installed; then die '轻量模式未启用站点。'; fi
     # 分项卸载可同时删除管理参数和分片，站点操作只使用保留站点的实际域名。

@@ -1,3 +1,9 @@
+# 与 daily_commit 使用相同的冲突规则。空机补装 cron 前也要检查已有的系统任务。
+cb_daily_preflight() {
+    local dir=$1 mode=''
+    if [[ $2 == 1 ]]; then mode=inspect; fi
+    mkdir "$dir" && daily_plan "$dir" "$mode" && daily_plan_clean "$dir"
+}
 cb_restore() (
     local guard_dirty=0 mix_spec="" ref MODE=full summary
     local cb_network='' defer_prune=0 policy_only=0 retry_policy=0
@@ -192,9 +198,8 @@ cb_restore() (
             off) action='停用' ;; none) action='无归档计划' ;; *) action="北京时间 $at" ;;
         esac
         ui_row '每日维护' "$action"
-        if command -v crontab >/dev/null; then
-            mkdir "$tmp/cron"
-            daily_plan "$tmp/cron" || die '维护任务冲突，请先核对'
+        if [[ $at != none ]]; then
+            cb_daily_preflight "$tmp/cron" "$fresh" || die '维护任务冲突，请先核对，未执行恢复。'
         fi
     fi
     : >"$tmp/sys-values"
@@ -258,9 +263,15 @@ cb_restore() (
         done
     fi
     cb_engine recheck "$id" "$tmp" "$info" "$@" || die '确认期间文件有变化，未执行恢复'
-    if [[ $live_agh ]] && ! cb_light_live_agh "$cb_host"; then
+    if [[ -d $tmp/cron ]]; then
+        # cb_sysinfo 只含时间，不能识别确认期间新增的独立续期任务或同一时间的旧表。
+        cb_daily_preflight "$tmp/cron-locked" "$fresh" &&
+            cmp -s "$tmp/cron/before.managed" "$tmp/cron-locked/before.managed" ||
+            die '确认期间维护任务已变化，未执行恢复。请核对后重新预览。'
+    fi
+    if [[ $live_agh ]] && ! cb_light_live_agh "$cb_host" "$src"; then
         if [[ $live_agh == shared ]]; then ui_warn '确认期间本机 AdGuard Home 不再可用，请核对 Xray 的备用 DNS。'
-        else die '确认期间 Xray DNS 依赖的本机 AdGuard Home 已停止或配置已变化，请核对后重新预览。'; fi
+        else die '确认期间 Xray DNS 依赖的本机 AdGuard Home 已停止、配置已变化或解析失败，请核对后重新预览。'; fi
     fi
     if [[ $retry ]] || ((replan)); then
         cmp -s "$pending" "$tmp/pending" || die '待重试记录已变化，请重新预览。'
@@ -345,7 +356,7 @@ cb_restore() (
         fi
     else
         cb_activate "${changed[@]}" || die '文件已恢复，应用未完成。可选择同一恢复点和范围重试。'
-        if [[ $live_agh && $live_agh != shared ]] && ! cb_light_live_agh "$cb_host"; then
+        if [[ $live_agh && $live_agh != shared ]] && ! cb_light_live_agh "$cb_host" "$src"; then
             die '文件已恢复，Xray DNS 依赖的本机 AdGuard Home 不可用。请核对后选择同一恢复点和范围重试。'
         fi
     fi

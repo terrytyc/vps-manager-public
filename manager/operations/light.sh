@@ -81,7 +81,7 @@ light_agh_prepare() {
 }
 light_agh_inactive() {
     local impact
-    impact=$(dns_agh_impact "$DNS_JSON" 53335) || die '无法核对 Xray 对本机 DNS 的依赖，请核对 DNS 分流。'
+    impact=$(dns_agh_impact "$DNS_JSON" 53335 light) || die '无法核对 Xray 对本机 DNS 的依赖，请核对 DNS 分流。'
     case $impact in
         none) ;;
         shared) if [[ $1 == verify ]]; then ui_warn 'AdGuard Home 未运行，请核对 Xray 的备用 DNS。'; fi ;;

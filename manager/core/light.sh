@@ -13,14 +13,15 @@ light_target_check() {
     (validate_settings fields) || return 1
     light_endpoint check "$SERVER_IP" "$DOMAIN"
 }
-light_agh_check() {
-    python3 -IB - "${1:-$AGH_CONF}" check "${2:-}" <<'PY'
+light_agh_tool() {
+    python3 -IB - "$@" <<'PY'
 @@file tools/light_agh.py
 PY
 }
+light_agh_check() {
+    light_agh_tool "${1:-$AGH_CONF}" check "${2:-}"
+}
 light_agh_convert() {
     # DNS 草稿和原站点域名只通过私有描述符交给转换器。
-    python3 -IB - "$1" convert 3<<<"${2:-}" 4<<<"${3:-}" <<'PY'
-@@file tools/light_agh.py
-PY
+    light_agh_tool "$1" convert 3<<<"${2:-}" 4<<<"${3:-}"
 }

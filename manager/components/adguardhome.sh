@@ -244,12 +244,14 @@ agh_new_config() (
 agh_lookup() {
     local target=$1 endpoint
     if ! systemctl is-active --quiet AdGuardHome; then log 'AdGuard Home 未运行，无法检测解析。'; return 1; fi
-    endpoint=$(agh_admin_data endpoint) || return 1
+    # 轻量恢复已用 YAML 解析器确认固定监听，也兼容旧版的行内 bind_hosts 列表。
+    if [[ ${3:-} == light ]]; then endpoint='127.0.0.1 53335'
+    else endpoint=$(agh_admin_data endpoint) || return 1; fi
     python3 - "$endpoint" "$target" "${2:-show}" <<'PY'
 @@file tools/agh_lookup.py
 PY
 }
-agh_health() { agh_lookup "$DOMAIN" health >/dev/null; }
+agh_health() { agh_lookup "$DOMAIN" health "$@" >/dev/null; }
 agh_wait() {
     local i
     for ((i=0; i<10; i++)); do if agh_health 2>/dev/null; then return 0; fi; sleep 1; done
