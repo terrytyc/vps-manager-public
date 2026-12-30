@@ -24,7 +24,7 @@ COMMANDS = (
     Command('os-check','run_os_check','核对系统更新和重启条件'),
     Command('host-align','host_align','预览并整理重复的主机配置'),
     Command('check-acme','check_acme','检查证书及续期任务','read'),
-    Command('deploy','stack_deploy','整机部署，新机非交互安装读取 /root/vps-install.json'),
+    Command('deploy','stack_deploy','整机部署，新机非交互安装读取 /root/vps-install.json','deploy'),
     Command('adopt','stack_deploy adopt','接管已有的服务组合'),
     Command('sync-bark','sync_bark; firewall_sync','同步 Bark 站点及防火墙','locked'),
     Command('repair-agh','agh_repair','修复 AdGuard Home 账号、权限和开机自启，保留当前停止状态','locked'),
@@ -77,7 +77,8 @@ def compile_tables():
     cases, help_rows, simple = [],[],[]
     for item in COMMANDS:
         opt='--'+item.option
-        before=dict(public='',direct='cli_root; ',work='cli_work; ',locked='cli_work; lock_manager; ',read='cli_work; lock_manager read; ')[item.scope]
+        before=dict(public='',direct='cli_root; ',work='cli_work; ',deploy='cli_work deploy; ',
+                    locked='cli_work; lock_manager; ',read='cli_work; lock_manager read; ')[item.scope]
         if item.summary:
             display='-h, --help' if item.option=='help' else (opt+' '+item.arguments).rstrip()
             help_rows.append('    ui_row '+quote(display)+' '+quote(item.summary))

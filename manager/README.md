@@ -1,10 +1,10 @@
 # 安装参数与日常管理
 
-[构建与首次安装](../README.md) · [完整模式示例](vps-install.example.json) · [轻量模式示例](vps-install.light.example.json)
+[下载与首次安装](../README.md) · [完整模式示例](vps-install.example.json) · [轻量模式示例](vps-install.light.example.json)
 
 ## 安装前检查
 
-- 请使用具备 root 权限的 Debian 13 主机。准备好 Bash、Python 3、系统 CA 证书和 `flock`。缺少时可用 APT 安装 `bash python3 ca-certificates util-linux`。向导会按需补齐 jq、curl、OpenSSL 等依赖。
+- 请使用具备 root 权限的 Debian 13 主机。按[首页](../README.md)下载并校验脚本。首次打开主菜单时，脚本会通过 APT 补齐缺少的 Python 3、jq、curl 等基础依赖。其余软件按所选模式和组件安装。
 - 两种模式均需 TCP 443。检查本机端口占用和云安全组，保留 SSH 管理入口，只开放需要的服务端口。脚本的 UFW 设置只影响本机。
 - 完整模式需将域名解析到本机，确保公网 TCP 80 可达，以便 ACME 验证。若已有网站、证书或 DNS 服务，先核对端口和配置归属。完整模式一键部署包括 Nginx、证书、AdGuard Home 和 Bark。不需要全部服务时请使用自选组件。
 - 轻量模式不安装 Nginx、ACME 或 Bark。默认使用公共 DNS，选装 AdGuard Home 时只在本机监听，管理面板为 `127.0.0.1:3000`，DNS 为 `127.0.0.1:53335`。
@@ -57,4 +57,8 @@
 
 ## 更新管理脚本
 
-在构建机更新源码并重新构建。核对摘要，备份旧脚本及配置，再将新脚本按 root 所有、0700 权限安装到原路径。更新脚本不会自动切换部署模式。若已启用安全防护，更新后依次执行 `bash /root/config_xray.sh --guard sync` 和 `bash /root/config_xray.sh --guard check`，再运行巡检和配置预览。
+GitHub Releases 发布新版本后，现有 VPS 上的脚本不会自动替换。更新前确认没有安装或维护任务正在运行，并备份旧脚本及配置。
+
+1. 在空目录中下载同一版本的 [脚本](https://github.com/terrytyc/vps-manager-public/releases/latest/download/config_xray.sh) 和 [校验文件](https://github.com/terrytyc/vps-manager-public/releases/latest/download/config_xray.sh.sha256)。运行 `sha256sum -c --strict config_xray.sh.sha256 && bash -n config_xray.sh`，失败时停止。也可按首页说明从源码构建。
+2. 将新脚本暂存到 `/root` 下，设置 root 所有、权限 0700，再原子替换 `/root/config_xray.sh`。仅更换脚本，保留初装文件和已有配置，无需重新部署或切换模式。
+3. 若已启用安全防护，依次运行 `bash /root/config_xray.sh --guard sync` 和 `bash /root/config_xray.sh --guard check`。最后用 `bash /root/config_xray.sh --health` 和 `bash /root/config_xray.sh --preview` 核对服务和配置。

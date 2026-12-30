@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # VPS Manager 3 | Debian 13 | 站点配置在安装时设置。
-# /root/config_xray.sh --help   安装和变更仅在确认后提交。
+# /root/config_xray.sh --help   新机先补齐管理工具，交互安装服务前会请求确认。
 set +x
 set +a
 set -Eeuo pipefail

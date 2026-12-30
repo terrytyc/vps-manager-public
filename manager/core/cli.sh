@@ -60,13 +60,14 @@ cli_finish() {
 }
 cli_work() {
     cli_root
-    need flock
     WORK=$(mktemp -d /var/tmp/xray-manager.XXXXXXXX) || return 1
     OVERVIEW_SESSION=$WORK
     OVERVIEW_REQUEST=$WORK/.overview-refresh
     # shellcheck disable=SC2064
     trap "$(printf 'cli_finish %q' "$WORK")" EXIT
     trap 'exit 1' HUP INT TERM
+    if (($#)); then first_run_dependencies "$1"; fi
+    need flock
 }
 main() {
     VERBOSE=0
@@ -79,7 +80,7 @@ main() {
         log '命令或参数无效，未执行任何操作。请用 -h 或 --help 查看用法。'
         return 2
     fi
-    if (($#==0)); then cli_work; speed_begin; menu; return; fi
+    if (($#==0)); then cli_work menu; speed_begin; menu; return; fi
     local command=$1 OVERVIEW_CHECK=0
     case $command in
         --sync-bark|--check-acme|--reload-cert|--adopt)
