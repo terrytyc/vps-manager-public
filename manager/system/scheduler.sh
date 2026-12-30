@@ -310,6 +310,9 @@ daily_commit() (
         if [[ -e $3/old || -e $d/old ]]; then
             cmp -s "$3/old" "$d/old" || die '原计划已被修改，请重新确认'
         fi
+    elif [[ -s $d/before.independent && -z ${4:-} ]]; then
+        # CLI 只指定时间时，现有统一开关不表示用户同意删除独立任务。
+        die '存在独立维护任务，未修改计划。请在 5 → 3 → 2 确认接管，或用 --schedule HH:MM 项目 明确指定保留的项目。'
     fi
     if daily_enabled; then
         # 只改项目时沿用核验过的命令。不能顺带把旧版固定服务器时间改为北京时间。
@@ -415,7 +418,7 @@ daily_disable() {
 }
 daily_adopt() {
     daily_require_components || return 1
-    daily_commit "$1" adopt "${2:-}" || return 1
+    daily_commit "$1" adopt "${2:-}" "${3:-}" || return 1
     daily_summary
 }
 set_schedule() {
@@ -438,5 +441,5 @@ set_schedule() {
     elif ! daily_enabled; then
         die '所有维护项目均已关闭，请先选择需要启用的项目'
     fi
-    daily_adopt "$target"
+    daily_adopt "$target" '' "$selected"
 }

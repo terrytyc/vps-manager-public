@@ -73,20 +73,33 @@ def probe_names(settings):
         raise ValueError
     draft = settings.get('dns', {'servers': []})
     kind = dns_impact(draft, 53335, 'light')
+    # When all general traffic goes to AGH, a single working rule is not a
+    # substitute for testing general resolution with the usual fallback.
     if kind == 'rule':
-        exact, domains = [], []
+        exact, suffixes = [], []
         for scheme, host, port, general, rules in upstreams(draft['servers']):
             if general or scheme != 'plain' or host not in LIGHT_HOSTS or port != 53335:
                 continue
             for rule in rules:
-                rule = rule.lower()
-                name = rule.removeprefix('full:') if rule.startswith('full:') else rule.removeprefix('domain:')
-                name = name.rstrip('.')
-                if len(name) <= 253 and name_pattern.fullmatch(name):
-                    (exact if rule.startswith('full:') else domains).append(name)
-        if exact or domains:
-            # Bound startup checks to two distinct queries, both from the local rules.
-            return ['explicit', *list(dict.fromkeys(exact + domains))[:2]]
+                rule = rule.lower().removesuffix('.')
+                if rule.startswith('full:'):
+                    name = rule[5:]
+                    if len(name) <= 253 and name_pattern.fullmatch(name):
+                        exact.append(name)
+                else:
+                    name = rule.removeprefix('domain:')
+                    if target == name or target.endswith('.' + name):
+                        exact.append(target)
+                    elif len(name) <= 253 and name_pattern.fullmatch(name):
+                        suffixes.append(name)
+        if exact:
+            # A concrete target must not be displaced by the first two rules.
+            names = list(dict.fromkeys(exact))
+            names.sort(key=lambda name: name != target)
+            return ['explicit', *names[:2]]
+        if suffixes:
+            # A suffix can have working subdomains and no A record of its own.
+            return ['rule', *list(dict.fromkeys(suffixes))[:2]]
     return [kind, *dict.fromkeys([target, 'example.com'])]
 
 

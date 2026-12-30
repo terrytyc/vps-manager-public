@@ -250,19 +250,40 @@ agh_lookup() {
         light_agh_check || return 1
         endpoint='127.0.0.1 53335'
     else endpoint=$(agh_admin_data endpoint) || return 1; fi
-    python3 - "$endpoint" "$target" "${2:-show}" 3<<<"$probe" <<'PY'
+    XRAY_AGH_DEADLINE_CS=${agh_until:-} python3 - "$endpoint" "$target" "${2:-show}" 3<<<"$probe" <<'PY'
 @@file tools/agh_lookup.py
 PY
 }
 agh_health() { agh_lookup "$DOMAIN" health "$@" >/dev/null; }
+# Linux /proc/uptime 和 Python CLOCK_BOOTTIME 共用计时基准，系统校时不延长等待。
+agh_uptime_cs() {
+    local up
+    read -r up _ </proc/uptime || return 1
+    [[ $up =~ ^[0-9]+\.[0-9]{2}$ ]] || return 1
+    printf '%d\n' "$((10#${up/./}))"
+}
+agh_wait_remaining() {
+    local now
+    [[ -n ${agh_until:-} ]] || return 0
+    now=$(agh_uptime_cs) || return 1
+    (( now + ${1:-0} < agh_until ))
+}
 agh_wait() {
-    local i
+    local i now agh_until
+    now=$(agh_uptime_cs) || die '无法确认 DNS 探测时限。'
+    # 服务启动最多十轮。所有域名、连接、收包及重试间隔共用 12 秒。
+    agh_until=$((now+1200))
     # 重装、重启和编辑器可能没有载入 MODE。切换期间优先使用显式传入的候选配置。
     if [[ -n ${1:-} ]] || light_installed; then
         light_agh_probe "${1:-$STATE_DIR/settings.json}" wait || die 'AdGuard Home 解析检查未通过，请核对 DNS 配置及服务日志'
         return 0
     fi
-    for ((i=0; i<10; i++)); do if agh_health 2>/dev/null; then return 0; fi; sleep 1; done
+    for ((i=0; i<10; i++)); do
+        agh_wait_remaining || break
+        if agh_health 2>/dev/null; then return 0; fi
+        if ((i==9)) || ! agh_wait_remaining 100; then break; fi
+        sleep 1
+    done
     die 'AdGuard Home 解析检查未通过，请核对 DNS 配置及服务日志'
 }
 agh_wait_configured() {
@@ -376,7 +397,7 @@ agh_action() {
         agh-3)
             local state hint='短时间内可能中断解析。' DOMAIN=${DOMAIN:-}
             [[ -x $bin && -s $AGH_CONF ]] || die '请先安装 AdGuard Home 并检查配置。'
-            if ! xray_intentionally_absent; then require_v2; fi
+            if ! xray_absent_for_apps; then require_v2; fi
             state=$(agh_update_state) || die 'AdGuard Home 服务状态异常，已取消更新。'
             if [[ $state == inactive ]]; then hint='服务已停止，更新后保持停止。'
             else DOMAIN=$(agh_admin_data domain) || return 1; fi

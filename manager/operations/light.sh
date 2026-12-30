@@ -7,7 +7,7 @@ light_check_paths() {
 # 轻量安装复用配置发布、组件备份和待应用记录，不建立网站或签发证书。
 light_apply() (
     local how=$1 scope=$2 STAGE='' FORCE_SERVICES=0 CONFIG_APPLY_EXTERNAL=0
-    local DEFER_FIREWALL=1 CONFIG_FIREWALL=existing
+    local DEFER_FIREWALL=1 CONFIG_FIREWALL=existing keep_paused=0
     local light_fw=${light_fw:-1} light_jobs=${light_jobs:-1} light_guard=${light_guard:-1} light_tune=${light_tune:-1}
     local -a parts=(xray system)
     is_light || die '缺少轻量模式参数'
@@ -34,7 +34,15 @@ light_apply() (
             daily_verify light || die '原维护计划与定时任务不一致，请先在 5 → 3 核对。'
             light_jobs=0
         fi
-        if ((LIGHT_AGH)) && [[ -e $AGH_CONF ]]; then light_agh_check || die '已有面板并非仅限本机，请先核对。'; fi
+        if ((LIGHT_AGH)) && [[ -e $AGH_CONF ]]; then
+            light_agh_check || die '已有面板并非仅限本机，请先核对。'
+            if service_paused AdGuardHome; then
+                # 预览后可能刚在另一终端临时停用。只校验现有服务，不重新安装或启动。
+                light_agh_inactive deploy
+                agh_check_as_user || die '已暂停的 AdGuard Home 配置校验失败，未安装。'
+                keep_paused=1
+            fi
+        fi
     fi
     install_candidate_check preview 1
     if [[ $how == deploy ]]; then
@@ -56,7 +64,8 @@ light_apply() (
     if ((light_fw)); then CONFIG_FIREWALL=full; firewall_sync full initial; fi
     commit_config 1
     ensure_log_links
-    if ((LIGHT_AGH)); then agh_install; fi
+    if ((keep_paused)); then log 'AdGuard Home 保持临时停止。'
+    elif ((LIGHT_AGH)); then agh_install; fi
     if [[ $scope != apps-only || $how != restore ]]; then firewall_sync "$CONFIG_FIREWALL"; fi
     stack_flags
     if [[ $how == deploy ]]; then
@@ -84,8 +93,9 @@ light_agh_inactive() {
     impact=$(dns_agh_impact "$DNS_JSON" 53335 light) || die '无法核对 Xray 对本机 DNS 的依赖，请核对 DNS 分流。'
     case $impact in
         none) ;;
-        shared) if [[ $1 == verify ]]; then ui_warn 'AdGuard Home 未运行，请核对 Xray 的备用 DNS。'; fi ;;
+        shared) if [[ $1 == verify || $1 == deploy ]]; then ui_warn 'AdGuard Home 未运行，请核对 Xray 的备用 DNS。'; fi ;;
         *)
+            if [[ $1 == deploy ]]; then die 'Xray DNS 依赖已临时停止的 AdGuard Home。请先启动服务或调整 DNS 分流，未安装。'; fi
             if [[ $1 == verify ]]; then die '已应用轻量配置，但 Xray DNS 依赖的本机 AdGuard Home 未运行，请核对服务。'; fi
             die 'Xray DNS 依赖本机 AdGuard Home，但该服务已停用，未切换。请先启动服务或调整 DNS 分流。' ;;
     esac

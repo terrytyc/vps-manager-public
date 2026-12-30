@@ -248,25 +248,48 @@ cb_daily_current() (
     elif daily_enabled; then ui_row '当前维护项目' "$(daily_items)"
     else ui_row '当前维护项目' '全部停用'; fi
 )
+# 暂存目录仅含所选组件。一般恢复只发布配置与单元，整机补装才下载各服务程序。
+# acme.sh 例外，程序和受管证书记录都来自同一个归档。
+cb_daily_components() (
+    local src=$1 seed=$2 host=${cb_host:-} cert_root=${cb_host:-}
+    # 只重试计划时，配置和服务不会重新发布，不能用归档单元代替丢失的本机单元。
+    if [[ ${retry:-} == daily ]]; then src=$host; seed=0; fi
+    if [[ ${MODE:-full} == light && ( $DAILY_ACME == true || $DAILY_BARK == true ) ]]; then
+        die '轻量模式不能恢复包含证书续期或 Bark 的维护计划。'
+    fi
+    if [[ $DAILY_AGH == true ]]; then
+        [[ ( -s $src$AGH_CONF || -s $host$AGH_CONF ) &&
+           ( -f $src$AGH_UNIT || -f $host$AGH_UNIT ) &&
+           ( ( -f $host$AGH_BIN && -x $host$AGH_BIN ) || ( $seed == 1 && -s $src$AGH_CONF && -f $src$AGH_UNIT ) ) ]] ||
+            die '恢复点含 AdGuard Home 维护计划，请先补齐程序和服务，整机补装时请同时恢复该组件。'
+    fi
+    if [[ $DAILY_XRAY == true || $DAILY_GEO == true ]]; then
+        [[ ( -f $src$UNIT || -f $host$UNIT ) &&
+           ( ( -f $host$XRAY && -x $host$XRAY ) || ( $seed == 1 && -f $src$UNIT ) ) ]] ||
+            die '恢复点含 Xray 或 Geo 维护计划，请先核对 Xray 程序和服务。'
+    fi
+    if [[ $DAILY_BARK == true ]]; then
+        [[ ( -f $src$BARK_UNIT || -f $host$BARK_UNIT ) &&
+           ( ( -f $host$BARK_BIN && -x $host$BARK_BIN ) || ( $seed == 1 && -f $src$BARK_UNIT && -s $src$BARK_DATA/bark.db ) ) ]] ||
+            die '恢复点含 Bark 维护计划，请先补齐程序和服务，整机补装时请同时恢复该组件。'
+    fi
+    if [[ $DAILY_ACME == true ]]; then
+        if [[ -e $src$ACME || -e $src$CERT_DIR/.acme/active ]]; then cert_root=$src; fi
+        [[ -f $cert_root$ACME && -x $cert_root$ACME && -f $cert_root$CERT_DIR/.acme/active && -s $cert_root$CERT_DIR/.acme/active ]] ||
+            die '恢复点含 ACME 续期计划，请先核对程序和受管证书，或同时恢复证书与 ACME。'
+    fi
+)
+cb_daily_reuse() (
+    STATE_DIR=${cb_host:-}$STATE_DIR daily_reuse || return 1
+    cb_daily_components "$1" "$2"
+)
 cb_daily_validate() (
     local src=$1 at=$2 current=${cb_host:-}$STATE_DIR
     if [[ $at == none ]]; then [[ ! -f $src$STATE_DIR/daily.json ]]; return; fi
     [[ -f $src$STATE_DIR/daily.json ]] || die '恢复点缺少每日维护项目清单'
     local STATE_DIR=$src$STATE_DIR
     daily_load || return 1
-    if [[ ${MODE:-full} == light ]]; then
-        if [[ $DAILY_ACME == true || $DAILY_BARK == true ]]; then
-            die '轻量模式不能恢复包含证书续期或 Bark 的维护计划。'
-        fi
-        if [[ $DAILY_AGH == true && ! -s $src$AGH_CONF &&
-              ( ! -x $cb_host$AGH_BIN || ! -f $cb_host$AGH_UNIT || ! -s $cb_host$AGH_CONF ) ]]; then
-            die '恢复点含 AdGuard Home 维护计划，请同时恢复该组件。'
-        fi
-        if [[ ( $DAILY_XRAY == true || $DAILY_GEO == true ) && ! -f $src$UNIT &&
-              ( ! -x $cb_host$XRAY || ! -f $cb_host$UNIT ) ]]; then
-            die '恢复点含 Xray 或 Geo 维护计划，请先核对 Xray 组件。'
-        fi
-    fi
+    cb_daily_components "$src" "${4:-0}" || return 1
     if [[ $at == off ]]; then
         if daily_enabled; then die '恢复点未启用计划但开关不一致，请先核对。'; fi
     else
@@ -283,7 +306,7 @@ cb_daily_restore() {
     local at=$1
     if [[ $at == none ]]; then return 0; fi
     if [[ $at == off ]]; then at=03:15; fi
-    daily_load && daily_commit "$at" restore "$2"
+    daily_load && cb_daily_components "${cb_host:-}" 0 && daily_commit "$at" restore "$2"
 }
 # 文件发布和服务应用可分别完成。在本机记录尚未执行完的操作，不把运行状态放进可搬移的归档。
 cb_mix_abandon() {

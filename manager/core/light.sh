@@ -23,7 +23,7 @@ light_agh_check() {
 }
 # 只探测经 YAML 校验的本机端点。安装和恢复可传入尚未发布的管理参数。
 light_agh_probe() {
-    local settings=$1 plan DOMAIN attempt tries=1 rejected warning
+    local settings=$1 plan DOMAIN attempt tries=1 rejected warning passed
     local -a probes
     light_agh_check "$AGH_CONF" || return 1
     plan=$(light_agh_tool "$settings" probe) || return 1
@@ -31,23 +31,39 @@ light_agh_probe() {
     ((${#probes[@]} >= 2)) || return 1
     if [[ ${2:-} == wait ]]; then tries=10; fi
     for ((attempt=0; attempt<tries; attempt++)); do
-        rejected=0
+        rejected=0 passed=0
         for DOMAIN in "${probes[@]:1}"; do
-            if agh_health light 2>/dev/null; then return 0
-            elif [[ $? == 2 ]]; then rejected=$((rejected+1)); fi
+            agh_wait_remaining || break 2
+            if agh_health light 2>/dev/null; then
+                # 具体分流域名必须逐一成功，不能用另一个域名的应答代替。
+                passed=$((passed+1))
+                if [[ ${probes[0]} != explicit ]]; then break; fi
+            elif [[ $? == 2 ]]; then
+                if [[ ${probes[0]} == explicit ]]; then
+                    log '本机 DNS 未给分流域名返回可用 IPv4 地址，请核对域名和过滤规则。'
+                    return 1
+                fi
+                rejected=$((rejected+1))
+            elif [[ ${probes[0]} == explicit ]]; then break; fi
         done
+        # 规则表达式和后缀没有具体查询名，探测成功也只能说明本机 DNS 有应答。
+        if [[ ${probes[0]} == rule ]] && ((passed || rejected == ${#probes[@]} - 1)); then
+            warning='本机 DNS 已应答，未验证实际分流规则，请核对规则对应的域名。'
+            if [[ ${2:-} == patrol ]]; then printf '提示 %s\n' "$warning"
+            else ui_warn "$warning"; fi
+            return 0
+        fi
+        if [[ ${probes[0]} == explicit ]]; then
+            if ((passed == ${#probes[@]} - 1)); then return 0; fi
+        elif ((passed)); then return 0; fi
         if ((rejected == ${#probes[@]} - 1)); then
-            # geosite 等规则没有可直接查询的名字。过滤无关的公网域名不能证明服务停机。
-            if [[ ${probes[0]} == rule ]]; then
-                warning='本机 DNS 已应答，探测域名未返回可用 IPv4 地址，请核对实际分流规则。'
-                if [[ ${2:-} == patrol ]]; then printf '提示 %s\n' "$warning"
-                else ui_warn "$warning"; fi
-                return 0
-            fi
             log '本机 DNS 已应答，但未返回可用 IPv4 地址，请核对域名和过滤规则。'
             return 1
         fi
-        if ((attempt+1 < tries)); then sleep 1; fi
+        if ((attempt+1 < tries)); then
+            agh_wait_remaining 100 || break
+            sleep 1
+        fi
     done
     log '本机 DNS 未正常应答，请核对 AdGuard Home 服务和上游。'
     return 1

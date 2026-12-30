@@ -120,7 +120,10 @@ light_plan() {
             9)
                 ui_page '轻量模式 > 安装预览'
                 if ! light_target_check; then ui_pause; continue; fi
-                if ((!LIGHT_AGH)) && [[ $DNS_JSON != "$(light_dns)" ]]; then
+                if ((LIGHT_AGH)) && service_paused AdGuardHome; then
+                    ui_row 'AdGuard Home' '保持临时停止'
+                    (light_agh_inactive deploy) || { ui_pause; continue; }
+                elif ((!LIGHT_AGH)) && [[ $DNS_JSON != "$(light_dns)" ]]; then
                     dns_agh_preflight planned || { ui_pause; continue; }
                 fi
                 STAGE='' install_candidate_check preview 1

@@ -146,6 +146,26 @@ xray_removed() {
 xray_intentionally_absent() {
     xray_removed && [[ ! -e $UNIT && ! -L $UNIT && ! -e $XRAY && ! -L $XRAY ]]
 }
+xray_unit_absent() {
+    local overrides
+    [[ $(systemctl show -p LoadState --value xray) == not-found &&
+       $(systemctl show -p ActiveState --value xray) == inactive ]] || return 1
+    overrides=$(systemctl show -p DropInPaths --value xray) && [[ -z $overrides ]]
+}
+managed_backend_present() {
+    bark_managed || { [[ -x $AGH_BIN ]] && component_agh_managed >/dev/null 2>&1; }
+}
+# 旧版一次移除 Xray、配置和 Nginx 会清除卸载标记。仅后端维护和诊断兼容这种状态。
+# 任何残留配置、异常标记或其他 Xray 单元都不能据此视为主动卸载。
+xray_absent_for_apps() {
+    if xray_intentionally_absent; then return 0; fi
+    local path
+    for path in "$STATE_DIR/xray.removed" "$STATE_DIR/settings.json" "$STATE_DIR/uninstalled.json" \
+                "$UNIT" "$XRAY" "$CONF" "${ROTATE:-}"; do
+        [[ -n $path && ! -e $path && ! -L $path ]] || return 1
+    done
+    light_paths_clear && managed_backend_present && xray_unit_absent
+}
 # 分项卸载时保留的 HTTP-01 站点不再提供本机 TLS。
 retained_http_only() {
     xray_intentionally_absent && [[ -f $SITE && ! -L $SITE ]] &&

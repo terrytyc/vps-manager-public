@@ -61,7 +61,12 @@ patrol_probe() {
     set -e
     # 只转述固定提示，不把探针原始输出带入日志或通知。
     if [[ $rc == 0 && $note == '提示 本机 DNS 已应答，'* ]]; then
+        # 只能证明本机服务有应答。保留提示，不计为已验证通过或服务故障。
+        patrol_count=$((patrol_count+1))
+        patrol_unverified=$((${patrol_unverified:-0}+1))
         patrol_notes+=' · 本机 DNS 已应答，未验证实际分流规则'
+        if [[ $patrol_mode == show ]]; then printf '  ? %s（分流待核对）\n' "$label"; fi
+        return 0
     fi
     # 保留真实握手结果。证书已加载时仍须报告未完成的交付记录。
     if [[ $probe == patrol_tls ]]; then
@@ -212,7 +217,7 @@ patrol_autostart() {
     done
 }
 patrol_run() {
-    local patrol_count=0 patrol_errors='' patrol_notes='' patrol_mode=${1:-batch} days expiry
+    local patrol_count=0 patrol_unverified=0 patrol_errors='' patrol_notes='' patrol_mode=${1:-batch} days expiry
     local check_cert=0 light=0
     if declare -F light_installed >/dev/null && light_installed; then light=1; fi
     PATROL_FAILED=0 PATROL_CRITICAL=0
@@ -220,7 +225,7 @@ patrol_run() {
         patrol_mark "$(config_apply_status)" 1
         PATROL_CRITICAL=1
     fi
-    if xray_intentionally_absent; then
+    if xray_absent_for_apps; then
         # 正常卸载不增加巡检项。若 systemd 仍有活动或异常服务，不能放行自动重启。
         if ! (diagnose_removed_xray) >/dev/null 2>&1; then
             patrol_mark 'Xray 服务状态与卸载记录冲突' 1
@@ -302,7 +307,8 @@ patrol_run() {
         fi
         patrol_space
     fi
-    PATROL_REPORT="$((patrol_count-PATROL_FAILED))/$patrol_count 通过"
+    PATROL_REPORT="$((patrol_count-PATROL_FAILED-patrol_unverified))/$patrol_count 通过"
+    if ((patrol_unverified)); then PATROL_REPORT+=" · 待核对 $patrol_unverified 项"; fi
     if ((PATROL_FAILED)); then PATROL_REPORT+=" · 异常 $patrol_errors"; fi
     PATROL_REPORT+="$patrol_notes"
 }

@@ -40,11 +40,7 @@ uninstall_acme() {
 
 # 先分项移除 Xray 后仍可卸载其余受管组件。标记、程序、日志规则和 systemd 状态必须相符。
 removed_core_confirmed() {
-    xray_intentionally_absent && [[ ! -e $ROTATE && ! -L $ROTATE ]] &&
-        [[ $(systemctl show -p LoadState --value xray) == not-found &&
-           $(systemctl show -p ActiveState --value xray) == inactive ]] || return 1
-    local overrides
-    overrides=$(systemctl show -p DropInPaths --value xray) && [[ -z $overrides ]]
+    xray_intentionally_absent && [[ ! -e $ROTATE && ! -L $ROTATE ]] && xray_unit_absent
 }
 components_all_preflight() {
     local ssh path light=${light:-0}
@@ -426,8 +422,8 @@ uninstall_components() {
         if [[ -f $UNIT ]]; then systemctl disable --now xray; fi
         rm -f -- "$UNIT" "$XRAY" "$ROTATE"
         systemctl daemon-reload
-        # 保留设置、配置或网站时，明确区分主动卸载和服务意外丢失。
-        if ((!all && (!remove[state] || !remove[conf] || !remove[nginx]))); then
+        # 独立保留受管后端时也记录主动卸载，与先移除 Xray 再移除 Nginx 一致。
+        if ((!all)) && { ((!remove[state] || !remove[conf] || !remove[nginx])) || managed_backend_present; }; then
             printf '%s\n' removed >"$WORK/xray.removed"
             xm_install "$WORK/xray.removed" "$STATE_DIR/xray.removed" 0600 || die 'Xray 已移除，但无法记录分项卸载状态，请核对巡检结果'
         else

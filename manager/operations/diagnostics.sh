@@ -15,7 +15,9 @@ diagnose_item() {
         tail -8 "$result" >&2
         FAILED_CHECKS=$((FAILED_CHECKS+1))
     else
-        printf '  ✓ %s\n' "$heading"
+        if [[ $1 == patrol_agh ]] && grep -q '^提示 本机 DNS 已应答，' "$result"; then
+            printf '  ? %s（分流待核对）\n' "$heading"
+        else printf '  ✓ %s\n' "$heading"; fi
         if ((${VERBOSE:-0})); then cat "$result"; else grep '^提示 ' "$result" || :; fi
     fi
 }
@@ -52,7 +54,7 @@ panel_diagnose() {
         config_apply_hint
         FAILED_CHECKS=$((FAILED_CHECKS+1))
     fi
-    if xray_intentionally_absent; then
+    if xray_absent_for_apps; then
         # 分项卸载可同时移除 settings.json 和入站分片。保留服务各自读取域名。
         diagnose_item 'Xray 已卸载' diagnose_removed_xray
         if ((!light)) && retained_nginx; then diagnose_item 'Nginx 配置与端口' patrol_ports nginx; fi

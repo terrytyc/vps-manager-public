@@ -23,6 +23,7 @@ usage() {
     UI_LABEL_WIDTH=21
 @@{usage}
     printf '  --schedule 可用 all、none 或 os,agh,xray,geo,acme,bark 的组合\n'
+    printf '  只改时间不会接管独立任务。指定项目会替换原计划，请列全要保留的项目。\n'
     printf '  --guard status 查看状态，--guard off 停用，--guard unban IP 解封\n'
     printf '  组件用空格分隔，可选 xray nginx acme agh bark system\n'
     printf '  本机备份不加密。自动备份策略请在 6 → 4 设置。\n'

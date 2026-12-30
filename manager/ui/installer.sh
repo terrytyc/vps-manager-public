@@ -329,13 +329,11 @@ install_plan() {
     if [[ -s $STATE_DIR/settings.json ]]; then
         config_policy=保留当前配置 has_saved=1
     else defaults; fi
-    # 一次移除代理、设置及 Nginx 时会清除 xray.removed，分两次移除则可能保留。
-    # 无站点时按实际受管程序判断，单独的卸载标记不妨碍重新选择部署模式。
+    # 旧版卸载后可能没有 xray.removed。无站点时按实际受管程序判断。
     if ((!has_saved)) && [[ ! -e $UNIT && ! -L $UNIT && ! -e $XRAY && ! -L $XRAY ]]; then
         if ! light_paths_clear; then
             if xray_intentionally_absent; then retained_policy=保留现有站点; fi
-        elif [[ $entrance == components ]] &&
-             { bark_managed || { [[ -x $AGH_BIN ]] && component_agh_managed >/dev/null 2>&1; }; }; then
+        elif [[ $entrance == components ]] && managed_backend_present; then
             retained_policy=保留现有组件 retained_apps=1
         fi
     fi
@@ -432,11 +430,11 @@ install_review() {
         ui_feedback '请先在 7 选择初装配置来源。'; return 0
     fi
     if ((plan_want[1] && !plan_want[2])); then ui_feedback '共享 443 入口依赖 Nginx，请保留 Nginx。'; return 0; fi
-    # 单独覆盖已有后端不应补建反代。已有代理的站点修复仍尊重显式移除标记。
+    # 显式安装 Bark 包含反代。保留已有后端时，仅随 Xray 修复意外丢失的反代。
     if ((plan_want[5])); then
         if [[ -e $BARK_SITE || -L $BARK_SITE ]]; then bark_proxy=1
         elif [[ $ownership != external ]] &&
-             { ((add[5])) || { ((plan_want[1] && available[1])) && ! bark_site_removed; }; }; then
+             { ((add[5])) || { ((plan_want[1])) && ! bark_site_removed; }; }; then
             include_site=1 bark_proxy=1
         fi
     fi

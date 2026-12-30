@@ -5,8 +5,8 @@ cb_daily_preflight() {
     mkdir "$dir" && daily_plan "$dir" "$mode" && daily_plan_clean "$dir"
 }
 cb_restore() (
-    local guard_dirty=0 mix_spec="" ref MODE=full summary
-    local cb_network='' defer_prune=0 policy_only=0 retry_policy=0
+    local guard_dirty=0 mix_spec="" ref MODE=full summary system_files
+    local cb_network='' defer_prune=0 policy_only=0 retry_policy=0 seed_apps=0 keep_daily=0
     local -a sources=()
     local id=$1 tmp src info now at action fresh=0 cb_diff='' operation=apply
     local restore_mode=apps-only cb_host pending origin retry='' check item live_agh=''
@@ -32,8 +32,8 @@ cb_restore() (
         pending=$cb_host/root/bak/components/.restore-$id.json
         ui_restore_point '恢复点' "$id"
     fi
-    summary=$(python3 -I -c 'import json,sys;p=json.load(open(sys.argv[1]));print(p.get("mode","full")," ".join(p["diff"]))' "$tmp/plan.json") || exit 1
-    read -r MODE cb_diff <<<"$summary"
+    summary=$(python3 -I -c 'import json,sys;p=json.load(open(sys.argv[1]));print(p.get("mode","full"),int(p["system_files"])," ".join(p["diff"]))' "$tmp/plan.json") || exit 1
+    read -r MODE system_files cb_diff <<<"$summary"
     if [[ $MODE == light ]]; then ui_row '部署模式' '轻量（不涉及站点和证书）'; fi
     if [[ -f $pending ]]; then
         [[ ! -L $pending && $(stat -c '%a:%u' "$pending") == 600:0 ]] || die '恢复执行记录属性异常'
@@ -89,8 +89,8 @@ cb_restore() (
         ui_row '继续上次恢复' '文件已发布，仅重试未完成的应用步骤。'
     elif [[ -z $cb_diff ]]; then
         # 时间和文件相同仍可能夹有独立任务，或实际的 cron 命令与开关不一致。
-        if [[ $restore_mode == with-system ]]; then
-            STATE_DIR=$cb_host$STATE_DIR daily_reuse || die '当前维护任务异常，请先在 5 → 3 核对。'
+        if ((system_files)); then
+            cb_daily_reuse "$src" 0 || die '当前维护任务异常，请先在 5 → 3 核对。'
         fi
         log '  所选组件与恢复点一致，无需恢复。'
         ui_pause
@@ -181,6 +181,7 @@ cb_restore() (
             fi
         done
     fi
+    if ((fresh)) && [[ $retry != daily ]]; then seed_apps=1; fi
     if [[ " $cb_diff " == *' system '* ]] && ((!policy_only)); then
         if [[ $cb_network ]]; then ui_row '网络调优' "$(jq -r '.network | [.["net.ipv4.tcp_congestion_control"],.["net.core.default_qdisc"]] | map(select(.)) | join(" / ")' "$tmp/plan.json")"; fi
         cb_tcp_unset_plan "$cb_host" "$src" >"$tmp/tcp-restore" || die '无法确认本机 TCP 缓冲原值，未恢复。'
@@ -205,10 +206,15 @@ cb_restore() (
             off) action='停用' ;; none) action='无归档计划' ;; *) action="北京时间 $at" ;;
         esac
         ui_row '每日维护' "$action"
-        cb_daily_validate "$src" "$at" preview || die '任务设置校验未通过'
+        cb_daily_validate "$src" "$at" preview "$seed_apps" || die '任务设置校验未通过'
         if [[ $at != none ]]; then
             cb_daily_preflight "$tmp/cron" "$fresh" || die '维护任务冲突，请先核对，未执行恢复。'
         fi
+    fi
+    # 计划不会重写时，仍需检查现行任务。仅策略和无归档计划的空机补装不接管本机任务。
+    if ((system_files && !policy_only)) && [[ ! -d $tmp/cron && ( $fresh == 0 || $at != none ) ]]; then
+        keep_daily=1
+        cb_daily_reuse "$src" "$seed_apps" || die '当前维护任务异常，请先在 5 → 3 核对。'
     fi
     : >"$tmp/sys-values"
     if ((policy_only)); then
@@ -276,6 +282,9 @@ cb_restore() (
         cb_daily_preflight "$tmp/cron-locked" "$fresh" &&
             cmp -s "$tmp/cron/before.managed" "$tmp/cron-locked/before.managed" ||
             die '确认期间维护任务已变化，未执行恢复。请核对后重新预览。'
+        cb_daily_validate "$src" "$at" locked "$seed_apps" || die '确认期间维护依赖已变化，未执行恢复。'
+    elif ((keep_daily)); then
+        cb_daily_reuse "$src" "$seed_apps" || die '确认期间维护任务已变化，未执行恢复。请核对后重新预览。'
     fi
     if [[ $live_agh ]] && ! cb_light_live_agh "$cb_host" "$src"; then
         if [[ $live_agh == shared ]]; then ui_warn '确认期间本机 AdGuard Home 不再可用，请核对 Xray 的备用 DNS。'

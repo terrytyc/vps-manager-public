@@ -875,6 +875,7 @@ def comparison(d,cs,sysinfo,origin):
                            weekly_match=state['system'].get(job_path)==origin['weekly']))
     return dict(selected=cs,diff=diff,version=version,source=origin['source'],compat=compat,policy_change=policy_change,network=network,
                 mode='light' if light else 'full',
+                system_files='system' in cs and bool(d['parts']['system']['roots']),
                 partial=[c for c in cs if d['parts'][c].get('partial')],
                 time=d['parts'].get('system',{}).get('system',{}).get('time','none'))
 def swap_dirs(a,b):

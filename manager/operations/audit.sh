@@ -183,7 +183,7 @@ audit_install() (
     else ui_title '管理参数、生成配置与站点'; fi
     if config_apply_pending; then issue "$(config_apply_status)"; fi
     STAGE=$(mktemp -d "$WORK/audit.XXXXXXXX")
-    if ! xray_intentionally_absent; then
+    if ! xray_absent_for_apps; then
         require_v2
         ui_row '校验候选配置' '若生成失败，请在菜单 1 → 5 核对参数和规则库。'
         render_all >"$STAGE/render.log" 2>&1
