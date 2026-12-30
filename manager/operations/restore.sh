@@ -3,7 +3,7 @@ cb_restore() (
     local cb_network='' defer_prune=0 policy_only=0 retry_policy=0
     local -a sources=()
     local id=$1 tmp src info now at action fresh=0 cb_diff='' operation=apply
-    local restore_mode=apps-only cb_host pending origin retry='' check item
+    local restore_mode=apps-only cb_host pending origin retry='' check item live_agh=''
     local retained_db='' db_changed=0 replan=0 latest_db='' matched
     shift
     if [[ " $* " == *' system '* ]]; then restore_mode=with-system; fi
@@ -223,10 +223,12 @@ cb_restore() (
     elif [[ $retry ]]; then
         mkdir "$tmp/validate"
         cb_svc_validate "$cb_host" "$src" "$tmp/validate" " $cb_diff " || die '重试预检失败。'
+        if [[ -f $tmp/validate/light/live-agh ]]; then live_agh=$(<"$tmp/validate/light/live-agh") || exit 1; fi
         jq -r '.services | to_entries[] | select(.value=="restart" or .value=="reload" or .value=="pause" or .value=="inactive") |
             "  "+.key+"  "+(if .value=="inactive" then "保持停用" else "检查并应用" end)' "$tmp/pending"
     else
         cb_preflight "$src" "${changed[@]}" || die '预检失败，未执行恢复'
+        live_agh=${CB_SVC[live_agh]:-}
         printf '%s\n' "${CB_SVC_PARAMS[@]}" >"$tmp/sys-values"
     fi
     if [[ -n $retry ]]; then
@@ -256,6 +258,10 @@ cb_restore() (
         done
     fi
     cb_engine recheck "$id" "$tmp" "$info" "$@" || die '确认期间文件有变化，未执行恢复'
+    if [[ $live_agh ]] && ! cb_light_live_agh "$cb_host"; then
+        if [[ $live_agh == shared ]]; then ui_warn '确认期间本机 AdGuard Home 不再可用，请核对 Xray 的备用 DNS。'
+        else die '确认期间 Xray DNS 依赖的本机 AdGuard Home 已停止或配置已变化，请核对后重新预览。'; fi
+    fi
     if [[ $retry ]] || ((replan)); then
         cmp -s "$pending" "$tmp/pending" || die '待重试记录已变化，请重新预览。'
     else
@@ -339,6 +345,9 @@ cb_restore() (
         fi
     else
         cb_activate "${changed[@]}" || die '文件已恢复，应用未完成。可选择同一恢复点和范围重试。'
+        if [[ $live_agh && $live_agh != shared ]] && ! cb_light_live_agh "$cb_host"; then
+            die '文件已恢复，Xray DNS 依赖的本机 AdGuard Home 不可用。请核对后选择同一恢复点和范围重试。'
+        fi
     fi
     if [[ " $cb_diff " == *' system '* ]]; then
         cb_pending_save daily || die '未能记录待应用的计划。'

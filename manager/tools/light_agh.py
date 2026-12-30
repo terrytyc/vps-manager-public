@@ -1,7 +1,9 @@
 """Limit an optional AdGuard Home instance to local unencrypted DNS and HTTP."""
+from functools import cache
 import ipaddress
 import json
 import os
+import subprocess
 import sys
 from urllib.parse import urlsplit
 if len(sys.argv) == 4 and sys.argv[3]:
@@ -15,17 +17,53 @@ class LocalDumper(yaml.SafeDumper):
         return super().increase_indent(flow, False)
 
 
-def check_dns_change(dns, servers):
-    """Check active plain DNS references against the original listener snapshot."""
-    if not dns.get('serve_plain_dns', True):
-        return
+@cache
+def local_addresses():
+    """Only a numeric destination on a wildcard listener needs an interface lookup."""
     try:
-        port = int(dns['port'])
+        rows = json.loads(subprocess.check_output(['ip', '-j', 'address', 'show'],
+                                                  stderr=subprocess.DEVNULL, timeout=3))
+        addresses = {ipaddress.ip_address(a['local']) for row in rows for a in row.get('addr_info', [])}
+        if addresses:
+            return addresses
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, AttributeError):
+        pass
+    sys.exit('无法核对本机网卡地址，请检查 iproute2 和 DNS 设置后再切换。')
+
+
+def bound_locally(name, binds):
+    if name == 'localhost':
+        return any(b.is_loopback or b.is_unspecified for b in binds)
+    try:
+        upstream_ip = ipaddress.ip_address(name)
+    except ValueError:
+        return False
+    if upstream_ip in binds:
+        return True
+    wildcard = any(b.is_unspecified and b.version == upstream_ip.version for b in binds)
+    return wildcard and (upstream_ip.is_loopback or upstream_ip in local_addresses())
+
+
+def check_dns_change(config, servers, previous_domain):
+    """Compare active Xray upstreams to the listeners that the conversion removes."""
+    dns, tls = config['dns'], config['tls']
+    listeners = {}
+    try:
         binds = {ipaddress.ip_address(host) for host in dns['bind_hosts']}
-        if not binds or not 1 <= port <= 65535:
+        if dns.get('serve_plain_dns', True):
+            listeners['plain'] = int(dns['port']), binds
+        if tls.get('enabled'):
+            if tls.get('port_https'):
+                web = urlsplit('//' + config['http']['address'])
+                listeners['https'] = int(tls['port_https']), {ipaddress.ip_address(web.hostname)}
+            for scheme, field in [('tls', 'port_dns_over_tls'), ('quic', 'port_dns_over_quic')]:
+                if tls.get(field):
+                    listeners[scheme] = int(tls[field]), binds
+        if any(not hosts or not 1 <= port <= 65535 for port, hosts in listeners.values()):
             raise ValueError
     except (KeyError, TypeError, ValueError):
         sys.exit('无法确认 AdGuard Home 原 DNS 监听地址和端口，请核对后再切换。')
+    tls_name = (tls.get('server_name') or previous_domain).lower().rstrip('.')
     for item in servers:
         server = {'address': item} if isinstance(item, str) else item
         if server.get('enabled') is False:
@@ -36,22 +74,22 @@ def check_dns_change(dns, servers):
                 address = '[' + address + ']'
             address = '//' + address
         target = urlsplit(address)
-        if target.scheme not in ('', 'tcp', 'udp', 'tcp+local', 'udp+local'):
+        scheme = target.scheme.removesuffix('+local')
+        if scheme in ('', 'tcp', 'udp'):
+            scheme = 'plain'
+        elif scheme == 'h3':
+            scheme = 'https'
+        if scheme not in listeners:
             continue
-        if (target.port or int(server.get('port') or 53)) != port:
+        port, hosts = listeners[scheme]
+        default_port = {'plain': 53, 'https': 443, 'tls': 853, 'quic': 853}[scheme]
+        if (target.port or int(server.get('port') or default_port)) != port:
             continue
-        if target.hostname == 'localhost':
-            bound = any(b.is_loopback or b.is_unspecified for b in binds)
-        else:
-            try:
-                upstream_ip = ipaddress.ip_address(target.hostname)
-            except ValueError:
-                continue
-            bound = upstream_ip in binds or (upstream_ip.is_loopback and any(
-                b.is_unspecified and b.version == upstream_ip.version for b in binds))
-        if port == 53335 and target.hostname in ('127.0.0.1', 'localhost'):
+        name = (target.hostname or '').lower().rstrip('.')
+        if scheme == 'plain' and port == 53335 and name in ('127.0.0.1', 'localhost'):
             continue
-        if bound:
+        # No DNS lookup here. An unrelated name using the same port is not evidence of a dependency.
+        if (scheme != 'plain' and name and name == tls_name) or bound_locally(name, hosts):
             sys.exit(f'Xray DNS 仍指向 AdGuard Home 的原监听（端口 {port}），未切换。'
                      '请先在 2 → 3 → 5 改用可用的备用 DNS，切换后可改为 tcp+local://127.0.0.1:53335。')
 
@@ -67,7 +105,8 @@ try:
         with os.fdopen(3) as stream:
             draft = stream.read().strip()
         if draft:
-            check_dns_change(dns, json.loads(draft)['servers'])
+            with os.fdopen(4) as stream:
+                check_dns_change(config, json.loads(draft)['servers'], stream.read().strip())
         http['address'] = '127.0.0.1:3000'
         dns.update(bind_hosts=['127.0.0.1'], port=53335, serve_plain_dns=True)
         tls.update(enabled=False, server_name='', force_https=False,

@@ -308,13 +308,15 @@ install_options_ui() {
 
 install_plan() {
     local entrance=$1 config_policy=未选择 has_saved=0 has_jobs=0 with_jobs=0 with_tuning=0 with_fw=0
-    local i op mark planned have disposition ownership observed status finished=0 UI_FOCUS=''
+    local i op mark planned have disposition ownership observed status finished=0 retained=0 UI_FOCUS=''
     local -a UI_ITEMS=([0]=取消并返回 [9]=预览并确认)
     local -a programs=('' Xray Nginx acme.sh 'AdGuard Home' Bark) available=() plan_want=() replace=(0 0 0 0 0 0)
     if [[ -s $STATE_DIR/settings.json ]]; then
         config_policy=保留当前配置 has_saved=1
     else defaults; fi
-    if ((!has_saved)) && ! xray_intentionally_absent; then
+    # 分项卸载轻量代理也会留下 xray.removed。仅靠该标记不能推断有网站需要保留。
+    if ((!has_saved)) && xray_intentionally_absent && ! light_paths_clear; then retained=1; fi
+    if ((!has_saved && !retained)); then
         choose_mode || return 0
         if is_light; then
             install_profile
@@ -329,7 +331,7 @@ install_plan() {
     read -r _ 'available[1]' 'available[2]' 'available[3]' 'available[4]' 'available[5]' ownership _ <<<"$observed"
     if stack_plan_exists; then has_jobs=1; fi
     for i in {1..5}; do plan_want[i]=${available[i]}; done
-    if ((!has_saved)) && [[ $entrance == components ]] && xray_intentionally_absent; then
+    if ((retained)) && [[ $entrance == components ]]; then
         config_policy=保留现有站点
     elif ((!has_saved)); then
         plan_want[1]=1 plan_want[2]=1 plan_want[3]=1 plan_want[4]=1 plan_want[5]=1

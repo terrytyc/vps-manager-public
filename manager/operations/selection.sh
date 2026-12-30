@@ -37,7 +37,9 @@ install_apply_plan() (
     local update_agh=$((add[4] || drop[4])) update_bark=$((add[5] || drop[5]))
     if ((any_add || any_remove || setup)); then stack_flags "$update_agh" "$update_bark" preflight; fi
     if ((add[5])); then install_bark_ready || return 1; fi
-    if stack_plan_exists && ((with_jobs)); then die '已有其他操作建立计划，请重新预览'; fi
+    if ((with_jobs)); then
+        if stack_plan_exists verify; then die '已有其他操作建立计划，请重新预览'; fi
+    else stack_plan_exists || :; fi
     if ((has_saved || plan_want[1])); then check_domain_change; fi
     # 有完整预览时，在任何备份、覆盖安装或系统变更前核对同一份计划。
     # commit_config 发布前还会复核一次，覆盖安装期间新增的启停动作也不能静默执行。

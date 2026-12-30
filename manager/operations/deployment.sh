@@ -47,7 +47,7 @@ stack_flags() {
     xm_install "$WORK/stack.json" "$file" 0600
 }
 stack_jobs() {
-    daily_ensure
+    daily_ensure || return 1
     job_rotation ensure
 }
 stack_apps() {
@@ -118,7 +118,7 @@ stack_apply() {
         install_candidate_check preview 1
     fi
     if [[ $how == deploy || $how == adopt ]]; then
-        stack_plan_exists || :  # 无计划可新建，已有计划的开关必须能够读回。
+        stack_plan_exists verify || :  # 无计划可新建，已有计划必须与任务一致。
         local -a cb_parts=(agh bark system)
         if [[ $how == deploy ]]; then cb_parts+=(xray nginx acme); fi
         cb_before_setup "${cb_parts[@]}" || die '整机部署前备份失败，未提交'
@@ -243,7 +243,7 @@ stack_wizard() {
     fi
     ui_row '代理与网站' 'Xray、Geo、Nginx、ACME 按需签发'
     ui_row '附加应用' 'AdGuard Home、Bark、UFW 与网络调优'
-    if stack_plan_exists; then ui_row '每日维护' '保留现有时间和开关'
+    if stack_plan_exists verify; then ui_row '每日维护' '保留现有时间和开关'
     else ui_row '每日维护' '北京时间 03:15' '系统更新后按需重启'; fi
     ui_row '前提' '域名指向本机，公网 HTTP 80 可达'
     if ui_action_confirm '确认部署整机应用？' n; then stack_deploy deploy edit; fi
@@ -253,7 +253,10 @@ stack_plan_exists() {
     local rc=0
     daily_present || rc=$?
     ((rc<2)) || die '无法核对 root 定时任务，已停止安装'
-    if ((rc==0)); then
+    # 无统一计划时仍可能存在独立续期任务。无 crontab 的新机先装基础依赖。
+    if [[ ${1:-} == verify ]] && { ((rc==0)) || command -v crontab >/dev/null; }; then
+        (daily_reuse) || die '无法确认每日维护计划，请先在 5 → 3 核对'
+    elif ((rc==0)); then
         (daily_edit_load) || die '无法确认每日维护项目，已停止安装'
     fi
     return "$rc"

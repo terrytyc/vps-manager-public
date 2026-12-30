@@ -26,6 +26,7 @@ cb_preflight() {
     declare -ga CB_SVC_PARAMS=()
     tmp=$(mktemp -d "$WORK/restore-check.XXXXXXXX") || return 1
     cb_svc_validate "$cb_host" "$target" "$tmp" "$cb_service_scope" || return 1
+    if [[ -f $tmp/light/live-agh ]]; then CB_SVC[live_agh]=$(<"$tmp/light/live-agh") || return 1; fi
     if [[ -f $tmp/agh-tls ]]; then
         CB_SVC[agh_tls]=1
         CB_SVC[agh_host]=$(<"$tmp/agh-host") || return 1

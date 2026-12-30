@@ -181,6 +181,7 @@ apply_changes() {
     fi
     if ((cert)); then
         # 域名、证书和代理站点关联变更，保留同一时刻的配置。
+        if ((!mode)); then stack_plan_exists verify || :; fi
         cb_before edit xray nginx acme system || die '域名修改前备份失败，未提交'
         local CB_SKIP=1
     elif ! is_light && [[ ! -e $WEB_DIR/index.html ]]; then

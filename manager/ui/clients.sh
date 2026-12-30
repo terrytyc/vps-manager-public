@@ -102,16 +102,75 @@ clients() {
         ui_choice op
         case $op in
             0) return 0 ;;
-            [1-8]) ui_result export_clients "$op" "$udp443" "$sr" ;;
+            [1-8]) ui_run export_clients "$op" "$udp443" "$sr" ;;
             9) udp443=$((1-udp443)) ;;
             10) sr=$((1-sr)) ;;
             *) ui_warn '无效选项' ;;
         esac
     done
 }
+# ANSIUTF8 每列用一个空格或方块字符，包含静区。按实际编码结果和提示折行计算尺寸。
+client_qr_view() {
+    local note=$1 count=${#qr_links[@]} pos=0 cached=-1 detail=0 REPLY rc
+    local image='' line width=0 height=0 header prompt rows
+    while :; do
+        if ((pos!=cached)); then
+            cached=$pos
+            width=0 height=0
+            if ! image=$(client_qr_encode "${qr_links[pos]}"); then image=''; fi
+            while IFS= read -r line; do
+                ui_cells "$line"
+                if ((UI_WIDTH>width)); then width=$UI_WIDTH; fi
+                height=$((height+1))
+            done <<<"$image"
+        fi
+        ui_size
+        ui_screen
+        header="$((pos+1))/$count  ${qr_titles[pos]}"
+        prompt='Esc 返回'
+        if ((count>1)); then prompt="↑↓ 翻页  $prompt"; fi
+        if [[ -n $note ]]; then printf '%s\n' "$note"; fi
+        if ((detail)) || ((width==0)); then
+            if ((width==0)); then ui_warn '二维码生成失败，请复制链接。'
+            else prompt="D 二维码  $prompt"; fi
+            printf '%s\n%s\n' "${qr_details[pos]}" "${qr_links[pos]}"
+        else
+            prompt="D 链接  $prompt"
+            rows=$height
+            for line in "$header" "$prompt" "$note"; do
+                [[ -n $line ]] || continue
+                ui_physical_rows "$line" "$UI_COLS"
+                rows=$((rows+UI_LINE_ROWS))
+            done
+            printf '%s\n' "$header"
+            if ((UI_COLS<width || UI_ROWS<rows)); then
+                ui_warn "窗口太小，二维码至少需要 ${width} 列 × ${rows} 行。请放大窗口或按 D 查看链接。"
+            else
+                printf '%s\n' "$image"
+            fi
+        fi
+        printf '%s' "$prompt"
+        while :; do
+            if ui_key -t 0.5; then break; else rc=$?; fi
+            if ((UI_RESIZED)); then REPLY=resize; break; fi
+            if ((rc<=128)); then return 0; fi
+        done
+        printf '\n'
+        case $REPLY in
+            esc|0|q|Q) return 0 ;;
+            d|D) detail=$((1-detail)) ;;
+            up) pos=$(((pos+count-1)%count)) ;;
+            down) pos=$(((pos+1)%count)) ;;
+            ''|' ') if ((pos+1==count)); then return 0; fi; pos=$((pos+1)) ;;
+        esac
+    done
+}
 export_clients() {
     # 仅导出时锁定并重新读取状态，避免等待选择期间生成已停用的节点。
     local op=$1 qr=1 index=-1 i client_id vision_flow=xtls-rprx-vision sr_format=${3:-0}
+    local qr_pages=0 note
+    local -a qr_links=() qr_titles=() qr_details=()
+    ui_screen
     # UDP 443 是客户端对目标端口的策略，服务端保持标准 Vision。
     if [[ ${2:-0} == 1 ]]; then vision_flow+='-udp443'; fi
     lock_manager read
@@ -125,13 +184,14 @@ export_clients() {
         1) qr=0 ;;
         2) ;;
         [3-8]) index=$((op-3))
-            if [[ ${ports[index]} == 0 ]]; then ui_warn '该入口已停用'; return 0; fi ;;
+            if [[ ${ports[index]} == 0 ]]; then ui_warn '该入口已停用'; ui_report; return 0; fi ;;
         *) die '无效的节点编号' ;;
     esac
     client_export_guard "$index" || return 1
     if ((qr)) && ! command -v qrencode >/dev/null; then
         ui_warn '未安装 qrencode，仅显示链接。'; qr=0
     fi
+    if ((qr)) && [[ -t 0 && -t 1 ]]; then qr_pages=1; fi
     client_id=$ID
     if [[ ${#ID} != 36 ]]; then client_id=$("$XRAY" uuid -i "$ID"); fi
     [[ $client_id =~ ^[[:xdigit:]]{8}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{12}$ ]] ||
@@ -140,5 +200,13 @@ export_clients() {
         if ((index>=0 && i!=index)); then continue; fi
         node "${names[i]}" "${ports[i]}" "${transport[i]}" "${security[i]}" "${paths[i]}" "$vision_flow"
     done
-    client_apply_warning "$index"
+    if ((qr_pages)); then
+        note=$(client_apply_warning "$index" 2>&1)
+        # 等待扫码前释放本次导出的读锁，避免阻塞每日维护。
+        exec 9>&-
+        client_qr_view "$note"
+    else
+        client_apply_warning "$index"
+        ui_report
+    fi
 }

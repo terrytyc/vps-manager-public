@@ -23,7 +23,7 @@ daily_switch_info() {
     printf -v "$3" '%s' "$item_key"
 }
 daily_toggle() {
-    local switch_label key at previous before old new remaining mode=''
+    local switch_label key at previous before old new remaining mode='' next
     daily_edit_load || return 1
     daily_switch_info "$1" switch_label key || return 1
     previous=$(xm_schedule_time) || previous=''
@@ -39,9 +39,11 @@ daily_toggle() {
     printf -v "$key" '%s' "$new"
     remaining=$(daily_items)
     printf -v "$key" '%s' "$old"
-    if [[ $new == false ]]; then
-        mode=disable
-        if [[ -n $remaining ]]; then daily_verify plan || return 1; fi
+    if [[ -n $remaining ]] && daily_enabled; then
+        next=$(daily_checked_time) || { log '无法确认原维护时间，请先在 5 → 3 → 2 核对。'; return 1; }
+        mode=items
+    elif [[ -n $remaining ]]; then
+        daily_verify show || { daily_off_warning; return 1; }
     fi
     if [[ -z $remaining ]]; then
         log '  将移除每日计划，后续不再自动维护或推送结果。'
@@ -49,7 +51,7 @@ daily_toggle() {
         log "  每日时间  未设置 → $at（北京时间）"
         log "  从下次维护起执行  $remaining"
     else
-        log "  下次维护起生效，每日北京时间 $at。"
+        log "  保留原计划时间，下次维护北京时间 $next。"
     fi
     if [[ $key == DAILY_ACME && $new == false ]]; then log '  关闭后须手动检查证书续期。'; fi
     if [[ $key == DAILY_OS && $new == true ]] ||

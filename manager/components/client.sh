@@ -1,4 +1,6 @@
 encode() { jq -rn --arg s "$1" '$s|@uri'; }
+# 整条链接按单个字节段编码，兼容对混合编码段支持不完整的扫码器。
+client_qr_encode() { printf %s "$1" | qrencode -8 -t ANSIUTF8; }
 node() {
     local UI_LABEL_WIDTH=10 name=$1 p=$2 transport=$3 security=$4 path=${5-} query uri
     local flow=${6:-xtls-rprx-vision} sr_format=${sr_format:-0}
@@ -45,6 +47,22 @@ node() {
         fi
         uri="vless://$client_id@$address:$p?$query#$name"
     fi
+    if ((${qr_pages:-0})); then
+        # 只在当前操作的内存中保存这一批已通过校验的节点。翻页时不再读取可能变更的配置。
+        qr_links+=("$uri")
+        if ((sr_format)); then qr_titles+=("$name  小火箭"); else qr_titles+=("$name  标准 VLESS"); fi
+        qr_details+=("$(node_details)")
+        return 0
+    fi
+    node_details
+    if ((index>=0 || !qr)); then printf '%s\n' "$uri"; fi
+    if ((qr)) && ! client_qr_encode "$uri"; then
+        ui_warn '二维码生成失败，本次改用链接导入。'
+        qr=0
+        if ((index<0)); then printf '%s\n' "$uri"; fi
+    fi
+}
+node_details() {
     ui_title "$name"
     if ((sr_format)); then ui_row 格式 小火箭; else ui_row 格式 '标准 VLESS'; fi
     ui_row 地址 "$address:$p"
@@ -83,11 +101,5 @@ node() {
             ui_row '目标 UDP 443' '拒绝'
         fi
         printf '\n'
-    fi
-    if ((index>=0 || !qr)); then printf '%s\n' "$uri"; fi
-    if ((qr)) && ! printf %s "$uri" | qrencode -t ANSIUTF8; then
-        ui_warn '二维码生成失败，本次改用链接导入。'
-        qr=0
-        if ((index<0)); then printf '%s\n' "$uri"; fi
     fi
 }

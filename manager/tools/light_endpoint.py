@@ -56,7 +56,12 @@ def check(server, host):
         remaining = deadline - start
         if remaining <= 0:
             break
-        budget = min(5, remaining / (len(endpoints) - i))
+        # Give the preferred pair time for TCP + TLS without starving later
+        # answers. Even after slow resolution, leave room for the next family.
+        fair_share = remaining / (len(endpoints) - i)
+        if i < 2:
+            fair_share = max(fair_share, min(2, remaining / 2))
+        budget = min(5, fair_share)
         try:
             with socket.socket(family, kind, proto) as raw:
                 raw.settimeout(budget)

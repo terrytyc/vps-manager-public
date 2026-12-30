@@ -10,8 +10,11 @@ try:
         try: oldconf=yaml.safe_load(old.read_text())
         except (yaml.YAMLError,UnicodeError): pass
     def ports(d):
-        return [d.get(g,{}).get(k) for g,keys in [
-            ('http',['address']),('dns',['bind_hosts','port','serve_plain_dns']),
+        # 与轻量模式检查一致，旧配置省略该字段时仍提供普通 DNS。
+        plain=d.get('dns',{}).get('serve_plain_dns',True)
+        if type(plain) is not bool:raise ValueError
+        return [plain]+[d.get(g,{}).get(k) for g,keys in [
+            ('http',['address']),('dns',['bind_hosts','port']),
             ('tls',['enabled','port_https','port_dns_over_tls','port_dns_over_quic','port_dnscrypt'])]
             for k in keys]
     tls=conf.get('tls',{})

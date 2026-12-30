@@ -269,6 +269,16 @@ uninstall_components() {
     if (( remove[state] && ! remove[conf] )) && [[ -f $CONF/01_reality_vision_443.json ]]; then
         die "保留 V2 配置时必须保留对应的管理参数，避免丢失自定义值"
     fi
+    if ((light && remove[state] && !all)); then
+        # 保留的服务与任务还要从 settings.json 识别轻量模式，不能回退为整机维护。
+        if patrol_agh_expected || systemctl is-active --quiet AdGuardHome; then
+            die '保留 AdGuard Home 时需要轻量管理参数。请取消勾选管理参数，或先卸载 AdGuard Home。'
+        fi
+        daily_reuse || die '无法核对轻量维护计划，未卸载组件。'
+        if [[ $DAILY_OS == true || $DAILY_AGH == true ]]; then
+            die '保留系统或 AdGuard Home 维护时需要轻量管理参数。请取消勾选管理参数，或先在 5 → 3 停用对应项目。'
+        fi
+    fi
     if (( ! remove[core] )) && [[ -e $UNIT ]]; then
         (( switching || (!remove[conf] && !remove[site] && !remove[nginx]) )) || die "保留 Xray 服务时需要保留配置和 Web 依赖"
         if (( remove[geo] )) && grep -Eiq '(geosite|geoip|ext|ext-ip|ext-domain):' "$CONF"/*.json; then

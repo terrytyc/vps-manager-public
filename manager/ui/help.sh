@@ -11,6 +11,7 @@ usage() {
     ui_row 轻量配置 '2 → 3 → 6 修改服务器 IP，2 → 3 → 7 修改 REALITY 目标'
     ui_row Xray '客户端 2 → 2  身份与密钥 2 → 3 → 4  分流 2 → 3 → 5'
     ui_row 导出格式 '默认标准 VLESS，2 → 2 → A 切换小火箭'
+    ui_row 二维码 '↑↓ 翻页，D 切换链接，Esc 返回。窗口过小时请放大或缩小字号'
     ui_row Vision '2 → 2 → 9  允许目标 UDP 443 时，Vision 使用标准 VLESS'
     ui_row DNS '登录方式 3 → 1  检测 3 → 2  账号 3 → 4  参数 3 → 6  订阅 3 → 7'
     ui_row 站点 'Nginx 4 → 1  ACME 4 → 4  Bark 4 → 5'

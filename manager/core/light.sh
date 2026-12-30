@@ -19,8 +19,8 @@ light_agh_check() {
 PY
 }
 light_agh_convert() {
-    # 自定义 DNS 可能带有私有参数，只从单独的描述符交给转换器。
-    python3 -IB - "$1" convert 3<<<"${2:-}" <<'PY'
+    # DNS 草稿和原站点域名只通过私有描述符交给转换器。
+    python3 -IB - "$1" convert 3<<<"${2:-}" 4<<<"${3:-}" <<'PY'
 @@file tools/light_agh.py
 PY
 }

@@ -101,6 +101,7 @@ issue_cert() (
     elif ! cmp -s "$record/fullchain.cer" "$crt" && ! cert_temporary; then
         die "现有证书未匹配受管归档，保留原文件，未申请"
     fi
+    if [[ ${DAILY_DEFER:-0} != 1 ]]; then stack_plan_exists verify || :; fi
     if [[ -e $record/fullchain.cer || -L $record/fullchain.cer ]]; then
         [[ -f $record/fullchain.cer && ! -L $record/fullchain.cer && -f $record/$DOMAIN.key && ! -L $record/$DOMAIN.key ]] ||
             die '归档证书或私钥路径异常，保留原文件，未申请。'

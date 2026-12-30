@@ -72,6 +72,9 @@ cb_svc_nginx() (
     local NG_MAIN=$cb_host$NG_MAIN SITE=$cb_host$SITE BARK_SITE=$cb_host$BARK_SITE
     nginx_preflight "$tmp/${SITE##*/}" "$tmp/main" "$bark" || exit 1
 )
+cb_light_live_agh() {
+    systemctl is-active --quiet AdGuardHome && light_agh_check "$1$AGH_CONF"
+}
 # 轻量模式没有反代和证书。按同一份管理参数生成期望的入口，避免把完整模式的回落、TLS 等带回本机。
 cb_light_inbounds() (
     local src=$1 STAGE=$2/light scope=$3 host=${4:-seed} dns impact
@@ -90,13 +93,13 @@ cb_light_inbounds() (
     if [[ $scope == *' agh '* ]]; then
         # 联合恢复由 cb_svc_agh 校验候选配置。已有主机还需按服务计划区分停用和恢复时暂停。
         if [[ $host == live ]]; then printf '%s\n' "$impact" >"$STAGE/agh-impact" || exit 1; fi
+    elif [[ $host == live ]] && cb_light_live_agh "$cb_host"; then
+        # 本次不会改动 AGH，它不在服务操作清单里，确认后需单独复查。
+        printf '%s\n' "$impact" >"$STAGE/live-agh" || exit 1
+    elif [[ $impact == shared ]]; then
+        ui_warn 'Xray 引用了本机 AdGuard Home，未确认其可用，请核对备用 DNS。'
     else
-        if [[ $host == live ]] && systemctl is-active --quiet AdGuardHome && light_agh_check "$cb_host$AGH_CONF"; then return 0; fi
-        if [[ $impact == shared ]]; then
-            ui_warn 'Xray 引用了本机 AdGuard Home，未确认其可用，请核对备用 DNS。'
-        else
-            die 'Xray DNS 依赖本机 AdGuard Home，请同时恢复此组件或改选含可用备用 DNS 的恢复点。'
-        fi
+        die 'Xray DNS 依赖本机 AdGuard Home，请同时恢复此组件或改选含可用备用 DNS 的恢复点。'
     fi
 )
 cb_svc_xray() (

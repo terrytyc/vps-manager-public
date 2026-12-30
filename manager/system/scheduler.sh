@@ -59,6 +59,13 @@ daily_edit_load() {
         return 1
     elif [[ $? != 1 ]]; then log '无法确认维护计划状态'; return 1; fi
 }
+# 重装、重签只复用已有计划。缺少组件可以由本次安装补齐，不能顺带修复定时任务。
+daily_reuse() {
+    daily_edit_load || return 1
+    # 全关也要检查旧版独立任务，此时允许机器尚未安装 crontab。
+    if daily_enabled; then daily_verify plan
+    else daily_verify show; fi
+}
 # 明确跳过新建计划也要持久化全关状态，不触碰现有 crontab。
 daily_init_disabled() {
     if daily_present; then return 0
@@ -214,6 +221,13 @@ daily_plan() {
     else daily_read_root "$d/before" || return 1; fi
     daily_cron plan "$d/before" /root/auto_update.sh "$ACME" /root/log/acme.log > "$d/after"
 }
+# 只有用户显式设置统一计划，才能合并独立任务或迁移旧表。
+daily_plan_clean() {
+    local dir=$1
+    if [[ -e $dir/old ]] || ! cmp -s <(cat "$dir/before.leading" "$dir/before.managed" "$dir/after") "$dir/before"; then
+        log '存在未合并的维护任务或前置环境设置，请用菜单 5 → 3 → 2 核对'; return 1
+    fi
+}
 # 新计划按北京时间触发，旧表仍按服务器时间触发。只读展示计算实际的下一次执行时间。
 daily_next() {
     local now
@@ -228,9 +242,7 @@ daily_verify() (
     dir=$(mktemp -d "${WORK:-/var/tmp}/jobs.XXXXXXXX") || return 1
     trap 'rm -rf -- "$dir"' EXIT
     daily_plan "$dir" "$mode" || return 1
-    if [[ -e $dir/old ]] || ! cmp -s <(cat "$dir/before.leading" "$dir/before.managed" "$dir/after") "$dir/before"; then
-        log '存在未合并的维护任务或前置环境设置，请用菜单 5 → 3 → 2 核对'; return 1
-    fi
+    daily_plan_clean "$dir" || return 1
     if [[ $mode == inspect && ! -e $STATE_DIR/daily.json ]]; then
         if [[ -s $dir/before.managed ]]; then daily_missing_hint; return 1; fi
         return 0
@@ -280,23 +292,28 @@ daily_checked_time() {
     printf '%s' "$value"
 }
 daily_commit() (
-    local hhmm=$1 d file=$STATE_DIR/daily.json daily_stage_file='' daily_backup_mode=''
+    local hhmm=$1 d file=$STATE_DIR/daily.json daily_stage_file='' daily_backup_mode='' prior=''
     [[ $hhmm =~ ^([01][0-9]|2[0-3]):[0-5][0-9]$ ]] || die '请使用北京时间 HH:MM'
-    if [[ ${2:-} == disable ]]; then daily_check_mode plan || return 1
+    if [[ ${2:-} == items ]]; then daily_check_mode plan || return 1
     else daily_check_mode || return 1; fi
-    d=$(mktemp -d "$WORK/daily.XXXXXXXX")
+    d=$(mktemp -d "$WORK/daily.XXXXXXXX") || exit 1
     trap 'rm -rf -- "$d"; if [[ -n $daily_stage_file ]]; then rm -f -- "$daily_stage_file"; fi' EXIT
     if [[ -e $file || -L $file ]]; then
         [[ -f $file && ! -L $file ]] || die '每日维护设置文件异常，取消提交'
         cp -- "$file" "$d/settings.old" || exit 1
     fi
     daily_plan "$d" "${2:-}" || exit 1
+    if [[ ${2:-} != adopt ]]; then daily_plan_clean "$d" || exit 1; fi
     if daily_enabled; then
-        # 只关闭项目不能顺带修复或重建其他维护任务。按原开关核对，提交前还会复查快照。
-        if [[ ${2:-} == disable ]]; then daily_verify plan || exit 1; fi
+        # 只改项目时沿用核验过的命令。不能顺带把旧版固定服务器时间改为北京时间。
+        if [[ ${2:-} == items ]]; then
+            daily_verify plan || exit 1
+            prior=$(tail -n 1 "$d/before.managed") || exit 1
+            [[ -n $prior && $(xm_schedule_time) == "$hhmm" ]] || die '维护时间已变化，取消修改'
+        fi
         [[ -s /root/config_xray.sh && ! -L /root/config_xray.sh ]] || die '请先将本脚本安装到 /root/config_xray.sh'
     fi
-    daily_render "$hhmm" > "$d/job" || exit 1
+    daily_render "$hhmm" "$prior" > "$d/job" || exit 1
     cat "$d/before.leading" "$d/job" "$d/after" > "$d/new" || exit 1
     install -d -m 0700 "$STATE_DIR" || exit 1
     daily_json > "$d/settings" || exit 1
@@ -345,7 +362,7 @@ daily_commit() (
     fi
 )
 daily_ensure() {
-    local at=${1:-} profile=${2:-full} present=0
+    local at=${1:-03:15} profile=${2:-full} present=0
     daily_present || present=$?
     ((present<2)) || { log '无法确认现有维护计划'; return 1; }
     if ((present==1)); then
@@ -355,15 +372,11 @@ daily_ensure() {
             proxy) DAILY_OS=false DAILY_AGH=false DAILY_BARK=false ;;
             light) daily_light_defaults || return 1 ;;
         esac
-    elif [[ $profile == light ]]; then
-        # 重复安装不调整既有时间、开关或停用选择。
-        daily_verify show
-        return
+        daily_commit "$at"
+    elif [[ $profile == light ]]; then daily_verify show
     else
-        daily_edit_load || return 1
+        daily_reuse
     fi
-    if [[ -z $at ]]; then at=$(xm_schedule_time) || at=03:15; fi
-    daily_commit "$at"
 }
 daily_disable() {
     local item at present=0
@@ -385,7 +398,7 @@ daily_disable() {
         esac
     done
     # 最后一项停用后保留全关状态。仅明确卸载整套管理设置时删除该文件。
-    daily_commit "$at" disable
+    daily_commit "$at" items
 }
 set_schedule() {
     local target=$1 selected=${2:-} item

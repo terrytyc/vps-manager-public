@@ -1,6 +1,8 @@
+light_paths_clear() {
+    [[ ! -e $SITE && ! -L $SITE && ! -e $BARK_SITE && ! -L $BARK_SITE && ! -e $ACME && ! -L $ACME ]]
+}
 light_check_paths() {
-    [[ ! -e $SITE && ! -L $SITE && ! -e $BARK_SITE && ! -L $BARK_SITE && ! -e $ACME && ! -L $ACME ]] ||
-        die '受管站点或 ACME 路径已占用，请先核对，未覆盖。'
+    light_paths_clear || die '受管站点或 ACME 路径已占用，请先核对，未覆盖。'
 }
 # 轻量安装复用配置发布、组件备份和待应用记录，不建立网站或签发证书。
 light_apply() (
@@ -26,7 +28,9 @@ light_apply() (
         validate_settings fields
     else
         if [[ $scope != previewed ]]; then light_target_check || die '目标验证失败，未安装。'; fi
-        if stack_plan_exists; then
+        local check_plan=''
+        if ((light_jobs)); then check_plan=verify; fi
+        if stack_plan_exists "$check_plan"; then
             daily_verify light || die '原维护计划与定时任务不一致，请先在 5 → 3 核对。'
             light_jobs=0
         fi
@@ -71,9 +75,30 @@ light_apply() (
 light_agh_prepare() {
     agh_config_safe && component_agh_managed || die '无法确认 AdGuard Home 归属，未切换。'
     install -m 0600 "$AGH_CONF" "$WORK/agh.before"
-    light_agh_convert "$WORK/agh.before" "$DNS_JSON" >"$WORK/agh.local" || exit 1
+    light_agh_convert "$WORK/agh.before" "$DNS_JSON" "$1" >"$WORK/agh.local" || exit 1
     light_agh_check "$WORK/agh.local"
     agh_check_as_user "$AGH_BIN" "$WORK/agh.local" || die '本机 DNS 配置预检失败。'
+}
+light_agh_inactive() {
+    local impact
+    impact=$(dns_agh_impact "$DNS_JSON" 53335) || die '无法核对 Xray 对本机 DNS 的依赖，请核对 DNS 分流。'
+    case $impact in
+        none) ;;
+        shared) if [[ $1 == verify ]]; then ui_warn 'AdGuard Home 未运行，请核对 Xray 的备用 DNS。'; fi ;;
+        *)
+            if [[ $1 == verify ]]; then die '已应用轻量配置，但 Xray DNS 依赖的本机 AdGuard Home 未运行，请核对服务。'; fi
+            die 'Xray DNS 依赖本机 AdGuard Home，但该服务已停用，未切换。请先启动服务或调整 DNS 分流。' ;;
+    esac
+}
+light_agh_unchanged() {
+    agh_config_safe && cmp -s "$AGH_CONF" "$WORK/agh.before" || die 'AdGuard Home 配置已变更，未覆盖。'
+}
+light_agh_recheck() {
+    light_agh_unchanged
+    # 预览期间网卡地址可能变化。重新检查原监听的依赖，且只允许应用已预检的转换结果。
+    light_agh_convert "$WORK/agh.before" "$DNS_JSON" "$1" | cmp -s - "$WORK/agh.local" ||
+        die '未能复核 AdGuard Home 转换结果，请重新预览。'
+    if ! systemctl is-active --quiet AdGuardHome; then light_agh_inactive check; fi
 }
 light_agh_replace() {
     tmp=$(mktemp "${AGH_CONF%/*}/.light.XXXXXXXX") || return 1
@@ -97,11 +122,14 @@ light_agh_commit() (
     local active=0 replaced=0 tmp=''
     trap light_agh_rollback EXIT
     agh_guard_unit
+    light_agh_unchanged
     if systemctl is-active --quiet AdGuardHome; then
         active=1
         systemctl stop AdGuardHome
+    else
+        light_agh_inactive commit
     fi
-    agh_config_safe && cmp -s "$AGH_CONF" "$WORK/agh.before" || die 'AdGuard Home 配置已变更，未覆盖。'
+    light_agh_unchanged
     light_agh_replace "$WORK/agh.local"
     replaced=1
     if ((active)); then
@@ -126,12 +154,16 @@ mode_upgrade() {
     fi
     stack_flags
     if ((add_agh || add_bark)); then firewall_sync existing; fi
-    local at
-    if stack_plan_exists; then
+    local at=03:15 change=''
+    if stack_plan_exists verify; then
         daily_edit_load
-        at=$(xm_schedule_time) || at=03:15
+        if daily_enabled; then
+            at=$(xm_schedule_time) || die '无法确认原维护时间，未更改计划。'
+            change=items
+        fi
+        # 升级预览已说明新增续期检查。原计划全关时只开启证书，不恢复系统更新。
         DAILY_ACME=true
-        daily_commit "$at"
+        daily_commit "$at" "$change"
     else daily_ensure 03:15 cert; fi
     job_rotation ensure
 }
@@ -141,7 +173,11 @@ mode_downgrade() {
     render_all
     stage_services
     check_ports_before_install 1
-    if ((LIGHT_AGH)); then light_agh_commit; fi
+    if ((LIGHT_AGH)); then
+        # 等待确认和备份期间站点、续期或软件包依赖可能变化，先复查再停止 DNS。
+        uninstall_menu --switch-preview >/dev/null || die '站点卸载预检未通过，未转换 AdGuard Home。'
+        light_agh_commit
+    fi
     uninstall_menu --switch-locked
     commit_config 1
     ensure_log_links
@@ -184,6 +220,7 @@ mode_switch() (
         if yesno '安装或恢复 Bark 及其反代？' n; then add_bark=1; install_bark_ready; fi
     else
         uninstall_menu --switch-preview
+        local previous_domain=$DOMAIN
         MODE=light SERVER_IP='' DOMAIN='' LIGHT_AGH=0
         if [[ $P_TLS != 0 ]]; then LAST_P_TLS=$P_TLS P_TLS=0
         elif [[ -n ${LAST_P_TLS:-} ]]; then TLS_WAS_DISABLED=1; fi
@@ -194,7 +231,7 @@ mode_switch() (
         light_target_check || die '目标校验失败，未切换。'
         if [[ -x $AGH_BIN || -f $AGH_UNIT ]]; then
             LIGHT_AGH=1
-            light_agh_prepare
+            light_agh_prepare "$previous_domain"
         elif [[ $DNS_JSON == "$(dns_default)" ]]; then DNS_JSON=$(light_dns)
         else dns_agh_preflight planned || return 0; fi
     fi
@@ -206,9 +243,10 @@ mode_switch() (
     lock_edit
     if ! is_light; then light_check_paths; fi
     [[ $(install_read_components) == "$observed" ]] && ! config_apply_pending || die '组件状态已改变，请重新确认。'
+    if is_light && ((LIGHT_AGH)); then light_agh_recheck "$previous_domain"; fi
     stack_pin_script preview
     stack_flags 1 1 preflight
-    if stack_plan_exists; then daily_verify || die '请先在 5 → 3 核对维护计划。'; fi
+    if stack_plan_exists verify; then daily_verify || die '请先在 5 → 3 核对维护计划。'; fi
     id=$(cb_capture manual '切换部署模式前') || die '备份失败，未执行切换。'
     [[ -n $id && $id != same ]] || die '未成功创建恢复点，已取消切换。'
     log "切换前恢复点  $id"
@@ -217,5 +255,8 @@ mode_switch() (
     if is_light; then mode_downgrade; else mode_upgrade; fi
     if guard_present; then guard_restore; fi
     health || die '切换后自检失败，请核对诊断。'
+    if is_light && ((LIGHT_AGH)) && ! systemctl is-active --quiet AdGuardHome; then
+        light_agh_inactive verify
+    fi
     log '模式切换完成，请重新导出客户端配置。'
 )
