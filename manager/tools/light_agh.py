@@ -3,6 +3,7 @@ from functools import cache
 import ipaddress
 import json
 import os
+import re
 import subprocess
 import sys
 from urllib.parse import urlsplit
@@ -42,13 +43,13 @@ def upstreams(servers):
             pass  # Never resolve an unknown hostname.
         port = target.port or int(server.get('port') or DEFAULT_PORTS.get(scheme, 0))
         general = not server.get('domains') and server.get('skipFallback') is not True
-        yield scheme, name, port, general
+        yield scheme, name, port, general, server.get('domains') or []
 
 
 def dns_impact(draft, port, mode):
     hosts = LIGHT_HOSTS if mode == 'light' else LIGHT_HOSTS | {'::1'}
     local_general = other_general = local_rule = False
-    for scheme, name, number, general in upstreams(draft['servers']):
+    for scheme, name, number, general, _ in upstreams(draft['servers']):
         local = scheme == 'plain' and name in hosts and number == port
         if general:
             if local:
@@ -64,11 +65,40 @@ def dns_impact(draft, port, mode):
     return 'shared' if local_general or local_rule else 'none'
 
 
+def probe_names(settings):
+    """Prefer a concrete local rule. Never send expressions or DNS URLs as names."""
+    target = settings['DOMAIN'].lower()
+    name_pattern = re.compile(r'(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}')
+    if settings.get('MODE') != 'light' or len(target) > 253 or not name_pattern.fullmatch(target):
+        raise ValueError
+    draft = settings.get('dns', {'servers': []})
+    kind = dns_impact(draft, 53335, 'light')
+    if kind == 'rule':
+        exact, domains = [], []
+        for scheme, host, port, general, rules in upstreams(draft['servers']):
+            if general or scheme != 'plain' or host not in LIGHT_HOSTS or port != 53335:
+                continue
+            for rule in rules:
+                rule = rule.lower()
+                name = rule.removeprefix('full:') if rule.startswith('full:') else rule.removeprefix('domain:')
+                name = name.rstrip('.')
+                if len(name) <= 253 and name_pattern.fullmatch(name):
+                    (exact if rule.startswith('full:') else domains).append(name)
+        if exact or domains:
+            # Bound startup checks to two distinct queries, both from the local rules.
+            return ['explicit', *list(dict.fromkeys(exact + domains))[:2]]
+    return [kind, *dict.fromkeys([target, 'example.com'])]
+
+
 # A new machine can preview DNS rules before python3-yaml is available.
-if sys.argv[2] == 'impact':
+if sys.argv[2] in ('impact', 'probe'):
     try:
-        with os.fdopen(3) as stream:
-            print(dns_impact(json.load(stream), int(sys.argv[1]), sys.argv[3]))
+        if sys.argv[2] == 'probe':
+            with open(sys.argv[1], encoding='utf-8') as stream:
+                print(*probe_names(json.load(stream)), sep='\n')
+        else:
+            with os.fdopen(3) as stream:
+                print(dns_impact(json.load(stream), int(sys.argv[1]), sys.argv[3]))
     except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError):
         sys.exit(1)
     sys.exit()
@@ -131,7 +161,7 @@ def check_dns_change(config, servers, previous_domain):
     except (KeyError, TypeError, ValueError):
         sys.exit('无法确认 AdGuard Home 原 DNS 监听地址和端口，请核对后再切换。')
     known_names = {name.lower().rstrip('.') for name in (tls.get('server_name'), previous_domain) if name}
-    for scheme, name, port, _ in upstreams(servers):
+    for scheme, name, port, _, _ in upstreams(servers):
         if scheme not in listeners or port != listeners[scheme][0]:
             continue
         if scheme == 'plain' and port == 53335 and name in LIGHT_HOSTS:

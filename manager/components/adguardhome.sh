@@ -242,23 +242,35 @@ agh_new_config() (
 )
 # 只向本机 AdGuard Home 请求 A 记录。健康检查与菜单使用相同的应答校验。
 agh_lookup() {
-    local target=$1 endpoint
+    local target=$1 endpoint probe=''
     if ! systemctl is-active --quiet AdGuardHome; then log 'AdGuard Home 未运行，无法检测解析。'; return 1; fi
-    # 轻量恢复已用 YAML 解析器确认固定监听，也兼容旧版的行内 bind_hosts 列表。
-    if [[ ${3:-} == light ]]; then endpoint='127.0.0.1 53335'
+    # 轻量探测已用 YAML 校验固定监听，内网规则名不放在命令行中。
+    if [[ ${3:-} == light ]]; then endpoint='127.0.0.1 53335'; probe=$target; target=''
+    elif [[ ${2:-show} == show ]] && light_installed; then
+        light_agh_check || return 1
+        endpoint='127.0.0.1 53335'
     else endpoint=$(agh_admin_data endpoint) || return 1; fi
-    python3 - "$endpoint" "$target" "${2:-show}" <<'PY'
+    python3 - "$endpoint" "$target" "${2:-show}" 3<<<"$probe" <<'PY'
 @@file tools/agh_lookup.py
 PY
 }
 agh_health() { agh_lookup "$DOMAIN" health "$@" >/dev/null; }
 agh_wait() {
     local i
+    # 重装、重启和编辑器可能没有载入 MODE。切换期间优先使用显式传入的候选配置。
+    if [[ -n ${1:-} ]] || light_installed; then
+        light_agh_probe "${1:-$STATE_DIR/settings.json}" wait || die 'AdGuard Home 解析检查未通过，请核对 DNS 配置及服务日志'
+        return 0
+    fi
     for ((i=0; i<10; i++)); do if agh_health 2>/dev/null; then return 0; fi; sleep 1; done
     die 'AdGuard Home 解析检查未通过，请核对 DNS 配置及服务日志'
 }
 agh_wait_configured() {
     local DOMAIN=${1:-}
+    if [[ -n ${2:-} || ${MODE:-full} == light ]]; then
+        agh_wait "${2:-$STATE_DIR/settings.json}"
+        return
+    fi
     if [[ -z $DOMAIN ]]; then DOMAIN=$(agh_admin_data domain) || return 1; fi
     agh_wait
 }

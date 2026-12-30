@@ -22,7 +22,7 @@ daily_switch_info() {
     printf -v "$2" '%s' "$item_title"
     printf -v "$3" '%s' "$item_key"
 }
-# 所有项目都关闭时，先在草稿中选择项目。只有统一时间页可以显式接管独立任务。
+# 从原开关开始编辑，尚未安装的已选项目也能取消。只有统一时间页可以显式接管独立任务。
 daily_pick_items() {
     local UI_FOCUS='' op number key label mark last=8
     local -a UI_ITEMS=([0]=取消并返回 [9]=预览并确认)
@@ -31,7 +31,10 @@ daily_pick_items() {
         for ((number=3;number<=last;number++)); do
             daily_switch_info "$number" label key
             mark=0
-            if [[ ${!key} == true ]]; then mark=1; fi
+            if [[ ${!key} == true ]]; then
+                mark=1
+                if ! daily_require_installed "$key" >/dev/null 2>&1; then label+='（组件缺失）'; fi
+            fi
             UI_ITEMS[number]="$(ui_mark "$mark") $label"
         done
         ui_multi op '自动更新计划 > 选择维护项目' '  勾选需要启用的项目，确认前不更改计划。'
@@ -42,8 +45,9 @@ daily_pick_items() {
                 if [[ ${!key} == true ]]; then printf -v "$key" false
                 elif daily_require_installed "$key"; then printf -v "$key" true
                 else ui_pause; fi ;;
-            9) if daily_enabled; then return 0; fi
-               ui_feedback '请至少勾选一项维护项目。' ;;
+            9) if ! daily_enabled; then ui_feedback '请至少勾选一项维护项目。'
+               elif daily_require_components; then return 0
+               else ui_pause; fi ;;
             0) return 1 ;;
         esac
     done

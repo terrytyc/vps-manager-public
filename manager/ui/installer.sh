@@ -194,7 +194,8 @@ install_profile() {
         ui_options 1 '读取配置文件（JSON）' 2 '随机生成身份与密钥'
         ui_options 3 '手工输入配置'
         if ((has_saved || INITIAL_READY)); then ui_options 4 '编辑当前草稿（含 DNS）'; fi
-        if ((has_saved)); then ui_options 5 '保留当前配置'; fi
+        if ((has_saved)); then ui_options 5 '保留当前配置'
+        elif ((INITIAL_READY)) && [[ -n ${retained_policy:-} ]]; then ui_options 5 "放弃草稿，$retained_policy"; fi
         ui_options 0 '返回，不改变草稿'
         ui_choice op
         case $op in
@@ -218,7 +219,14 @@ install_profile() {
                     fi
                 fi ;;
             4) if ((has_saved || INITIAL_READY)); then install_editor; return 0; fi; continue ;;
-            5) if ((has_saved)); then defaults; load_config; config_policy=保留当前配置; return 0; fi; continue ;;
+            5)
+                if ((has_saved)); then defaults; load_config; config_policy=保留当前配置; return 0; fi
+                if ((INITIAL_READY)) && [[ -n ${retained_policy:-} ]]; then
+                    defaults
+                    config_policy=$retained_policy
+                    return 0
+                fi
+                continue ;;
             0) return 0 ;;
             *) ui_warn '无效选项'; continue ;;
         esac
@@ -264,11 +272,19 @@ install_editor() {
 }
 install_cover_ui() {
     local i op count UI_FOCUS=''
-    local -a UI_ITEMS=([0]=返回组件清单 [6]=覆盖所有可选组件 [7]=全部保留原程序)
+    local -a eligible=(0 0 0 0 0 0) UI_ITEMS=([0]=返回组件清单 [6]=覆盖所有可选组件 [7]=全部保留原程序)
+    # 单选和全选共用可覆盖范围。仅保留后端时，系统上的 Nginx 未必有受管站点。
+    for i in {1..5}; do
+        ((available[i] && plan_want[i])) || continue
+        if ((retained_apps && i<=3)); then continue; fi
+        if ((retained_apps && i==4)) && ! component_agh_managed >/dev/null 2>&1; then continue; fi
+        if [[ $i == 5 && $ownership == external ]]; then continue; fi
+        eligible[i]=1
+    done
     while :; do
         count=0
         for i in {1..5}; do
-            if ((available[i] && plan_want[i])) && [[ $i != 5 || $ownership != external ]]; then
+            if ((eligible[i])); then
                 UI_ITEMS[i]="$(ui_mark "${replace[i]}") ${programs[i]}"
                 count=$((count+1))
             fi
@@ -276,11 +292,10 @@ install_cover_ui() {
         if ((!count)); then ui_feedback '没有需要覆盖的已有组件。'; return 0; fi
         ui_multi op '安装与重装 > 覆盖范围' '  勾选后覆盖安装，未勾选则保留原程序。' '6 7'
         case $op in
-            [1-5]) if ((available[op] && plan_want[op])) && [[ $op != 5 || $ownership != external ]]; then
+            [1-5]) if ((eligible[op])); then
                        replace[op]=$((1-replace[op]))
                    else ui_feedback '该组件不在覆盖范围'; fi ;;
-            6|7) for i in {1..5}; do replace[i]=$((op==6 && available[i] && plan_want[i])); done
-                 if [[ $ownership == external ]]; then replace[5]=0; fi ;;
+            6|7) for i in {1..5}; do replace[i]=$((op==6 && eligible[i])); done ;;
             0) return 0 ;;
             *) ui_warn '无效选项' ;;
         esac
@@ -308,21 +323,23 @@ install_options_ui() {
 
 install_plan() {
     local entrance=$1 config_policy=未选择 has_saved=0 has_jobs=0 with_jobs=0 with_tuning=0 with_fw=0
-    local i op mark planned have disposition ownership observed status finished=0 retained='' UI_FOCUS=''
+    local i op mark planned have disposition ownership observed status finished=0 retained_policy='' retained_apps=0 UI_FOCUS=''
     local -a UI_ITEMS=([0]=取消并返回 [9]=预览并确认)
     local -a programs=('' Xray Nginx acme.sh 'AdGuard Home' Bark) available=() plan_want=() replace=(0 0 0 0 0 0)
     if [[ -s $STATE_DIR/settings.json ]]; then
         config_policy=保留当前配置 has_saved=1
     else defaults; fi
-    # 分项卸载轻量代理也会留下 xray.removed。仅靠该标记不能推断有网站需要保留。
-    if ((!has_saved)) && xray_intentionally_absent; then
-        if ! light_paths_clear; then retained=保留现有站点
-        elif [[ $entrance == components ]] && bark_site_removed && bark_managed; then
-            # 反代和 ACME 可以先行卸载，保留的受管后端仍可单独覆盖重装。
-            retained=保留现有组件
+    # 一次移除代理、设置及 Nginx 时会清除 xray.removed，分两次移除则可能保留。
+    # 无站点时按实际受管程序判断，单独的卸载标记不妨碍重新选择部署模式。
+    if ((!has_saved)) && [[ ! -e $UNIT && ! -L $UNIT && ! -e $XRAY && ! -L $XRAY ]]; then
+        if ! light_paths_clear; then
+            if xray_intentionally_absent; then retained_policy=保留现有站点; fi
+        elif [[ $entrance == components ]] &&
+             { bark_managed || { [[ -x $AGH_BIN ]] && component_agh_managed >/dev/null 2>&1; }; }; then
+            retained_policy=保留现有组件 retained_apps=1
         fi
     fi
-    if ((!has_saved)) && [[ -z $retained ]]; then
+    if ((!has_saved)) && [[ -z $retained_policy ]]; then
         choose_mode || return 0
         if is_light; then
             install_profile
@@ -337,8 +354,8 @@ install_plan() {
     read -r _ 'available[1]' 'available[2]' 'available[3]' 'available[4]' 'available[5]' ownership _ <<<"$observed"
     if stack_plan_exists; then has_jobs=1; fi
     for i in {1..5}; do plan_want[i]=${available[i]}; done
-    if [[ -n $retained && $entrance == components ]]; then
-        config_policy=$retained
+    if [[ -n $retained_policy && $entrance == components ]]; then
+        config_policy=$retained_policy
     elif ((!has_saved)); then
         plan_want[1]=1 plan_want[2]=1 plan_want[3]=1 plan_want[4]=1 plan_want[5]=1
         with_fw=1 with_tuning=1 with_jobs=$((1-has_jobs))
@@ -394,7 +411,7 @@ install_plan() {
 # 此预览只读取线上状态。卸载和覆盖预检与实际执行共用检查逻辑。
 install_review() {
     local i confirmation='' setup=0 change=0 any_remove=0 any_replace=0 any_add=0 include_site=0
-    local defer=0 new_acme=0 remove_site=0 has_effect=0 STAGE='' QUIET_REALITY=1
+    local defer=0 new_acme=0 remove_site=0 bark_proxy=0 STAGE='' QUIET_REALITY=1
     local -a add=(0) drop=(0) remove_args=()
     finished=0
     ui_page '安装与重装 > 变更预览'
@@ -407,7 +424,7 @@ install_review() {
         if ((replace[i])); then any_replace=1; fi
     done
     if ((!has_saved && (any_remove || any_replace))) &&
-       { ((any_remove || plan_want[1])) || ! xray_intentionally_absent; }; then
+       { ((any_remove || plan_want[1])) || [[ -z ${retained_policy:-} ]]; }; then
         ui_feedback '尚无受管配置，现有程序只能保留。请先完成安装。'
         return 0
     fi
@@ -415,13 +432,22 @@ install_review() {
         ui_feedback '请先在 7 选择初装配置来源。'; return 0
     fi
     if ((plan_want[1] && !plan_want[2])); then ui_feedback '共享 443 入口依赖 Nginx，请保留 Nginx。'; return 0; fi
-    if ((!plan_want[2] && (plan_want[3] || plan_want[5]))); then ui_feedback 'ACME 和 Bark 需要 Nginx。'; return 0; fi
+    # 单独覆盖已有后端不应补建反代。已有代理的站点修复仍尊重显式移除标记。
+    if ((plan_want[5])); then
+        if [[ -e $BARK_SITE || -L $BARK_SITE ]]; then bark_proxy=1
+        elif [[ $ownership != external ]] &&
+             { ((add[5])) || { ((plan_want[1] && available[1])) && ! bark_site_removed; }; }; then
+            include_site=1 bark_proxy=1
+        fi
+    fi
+    if ((!plan_want[2] && (plan_want[3] || bark_proxy))); then ui_feedback 'ACME 和 Bark 反代需要 Nginx。'; return 0; fi
     if ((!plan_want[1] && (any_add || with_jobs || with_tuning || with_fw))); then ui_feedback '安装新组件或配置系统选项需要保留 Xray 和站点。'; return 0; fi
     if ((!plan_want[1] && !plan_want[2] && !plan_want[3] && !plan_want[4] && !plan_want[5])); then
         ui_feedback '全部移除请用 1 → 3 → 3，需单独确认 REMOVE-ALL。'; return 0
     fi
     if ((plan_want[1] && !plan_want[3])) && ! cert_ready; then ui_feedback '没有匹配域名的有效证书，请勾选 acme.sh。'; return 0; fi
-    if ((drop[3] && (plan_want[4] || plan_want[5]))); then ui_feedback '保留共用证书的应用时请保留 acme.sh。'; return 0; fi
+    # 已安装的 AdGuard Home 是否引用受管证书，由下方卸载预检按当前配置核对。
+    if ((drop[3] && (add[4] || bark_proxy))); then ui_feedback '保留共用证书的应用时请保留 acme.sh。'; return 0; fi
     if ((add[5] || drop[5] || replace[5])) && [[ $ownership == external ]]; then
         ui_feedback 'Bark 程序或服务不受脚本管理，请先核对归属。'; return 0
     fi
@@ -429,8 +455,6 @@ install_review() {
         install_bark_ready || { ui_pause; return 0; }
         ui_row 'Bark 后端' 'systemd 服务  127.0.0.1:8111  保留已有注册数据'
     fi
-    if ((plan_want[5])) && [[ $ownership != external && ! -f $BARK_SITE ]] &&
-       { ((add[5])) || ! bark_site_removed; }; then include_site=1; fi
     if ((drop[5] || drop[2] || drop[3])) && managed_bark; then remove_site=1; fi
     if ((plan_want[1])); then
         if ((!has_saved || add[1] || add[2])) || [[ ! -s $UNIT || ! -s $CONF/01_reality_vision_443.json || ! -s $SITE ]]; then setup=1; fi
@@ -469,7 +493,10 @@ install_review() {
             initial_summary "${add[4]}" "$notify_bark"
         fi
     elif [[ $config_policy == 自定义参数 || $INITIAL_READY == 1 ]]; then
-        ui_feedback '应用代理参数需要保留 Xray。可在 7 选择保留原配置。'; return 0
+        if ((has_saved)); then ui_feedback '应用代理参数需要保留 Xray。可在 7 选择保留当前配置。'
+        elif [[ -n ${retained_policy:-} ]]; then ui_feedback '应用代理参数需要保留 Xray。可在 7 → 5 放弃草稿。'
+        else ui_feedback '应用代理参数需要安装 Xray。'; fi
+        return 0
     fi
     if ((any_replace)); then
         if ((!setup && !change)); then ui_row '配置方式' "$config_policy"; fi

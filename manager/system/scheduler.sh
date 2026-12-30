@@ -323,11 +323,17 @@ daily_commit() (
     daily_render "$hhmm" "$prior" > "$d/job" || exit 1
     cat "$d/before.leading" "$d/job" "$d/after" > "$d/new" || exit 1
     install -d -m 0700 "$STATE_DIR" || exit 1
-    daily_json > "$d/settings" || exit 1
-    # 在目标文件系统完成新开关写入，再提交 cron。自动运行还会交叉核对三行任务与开关。
-    if ! cmp -s "$file" "$d/settings"; then
-        daily_stage_file=$(mktemp "$STATE_DIR/.daily.XXXXXXXX") || exit 1
-        install -m 0600 "$d/settings" "$daily_stage_file" || exit 1
+    if [[ ${2:-} == restore ]]; then
+        # 恢复引擎已发布校验过的文件。旧五项格式和排版也属于恢复点，重试时仍需逐字匹配。
+        [[ -f $3 && ! -L $3 ]] && cmp -s "$3" "$d/settings.old" ||
+            die '维护开关与恢复点不一致，未更改定时任务'
+    else
+        daily_json > "$d/settings" || exit 1
+        # 在目标文件系统完成新开关写入，再提交 cron。自动运行还会交叉核对三行任务与开关。
+        if ! cmp -s "$file" "$d/settings"; then
+            daily_stage_file=$(mktemp "$STATE_DIR/.daily.XXXXXXXX") || exit 1
+            install -m 0600 "$d/settings" "$daily_stage_file" || exit 1
+        fi
     fi
     daily_read_root "$d/current" || exit 1
     cmp -s "$d/current" "$d/before" || die 'root 定时任务已变化，取消提交'

@@ -48,10 +48,15 @@ agh_admin_show() {
                 ui_row '证书权限' "$AGH_USER 可只读访问"
             fi
             ui_row '配置校验' '通过'
-            target=$(agh_admin_data domain) || return 1
-            local DOMAIN=$target
-            agh_health || return 1
-            ui_row '本机解析' "$target 正常" ;;
+            if light_installed; then
+                light_agh_probe "$STATE_DIR/settings.json" || return 1
+                ui_row '本机 DNS' '已应答'
+            else
+                target=$(agh_admin_data domain) || return 1
+                local DOMAIN=$target
+                agh_health || return 1
+                ui_row '本机解析' "$target 正常"
+            fi ;;
         *) die '无效的 DNS 操作' ;;
     esac
 }

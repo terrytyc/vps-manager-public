@@ -73,13 +73,8 @@ cb_svc_nginx() (
     nginx_preflight "$tmp/${SITE##*/}" "$tmp/main" "$bark" || exit 1
 )
 cb_light_live_agh() {
-    local AGH_CONF=$1$AGH_CONF DOMAIN
-    systemctl is-active --quiet AdGuardHome && light_agh_check "$AGH_CONF" || return 1
-    # 使用恢复点的目标，避免依赖当前菜单或尚未发布的配置。只向本机 AGH 查询。
-    DOMAIN=$(jq -er '.DOMAIN | strings | select(length>0)' "$2$STATE_DIR/settings.json") || return 1
-    if agh_health light 2>/dev/null; then return 0; fi
-    # 目标可能被自定义过滤或仅有 AAAA 记录，沿用管理面板的备用探测域名。
-    [[ ${DOMAIN,,} != example.com ]] && DOMAIN=example.com agh_health light 2>/dev/null
+    # 使用本机 AGH 配置和候选 Xray 分流规则，不依赖当前菜单状态。
+    AGH_CONF=$1$AGH_CONF light_agh_probe "$2$STATE_DIR/settings.json"
 }
 # 轻量模式没有反代和证书。按同一份管理参数生成期望的入口，避免把完整模式的回落、TLS 等带回本机。
 cb_light_inbounds() (

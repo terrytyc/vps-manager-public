@@ -16,7 +16,7 @@ restore_port() {
 }
 cb_preflight() {
     local target=$1 cb_host tmp cb_service_scope override=${UNIT%/*}/nginx.service.d/override.conf
-    local f svc old new pair=0
+    local f svc old new pair=0 item
     local -a plan=()
     shift
     cb_service_scope=" $* "
@@ -120,7 +120,7 @@ cb_preflight() {
                 jq -e --arg svc "$svc" '(.pausing // []) | index($svc)!=null' "${target%/*}/pending" >/dev/null ||
                     { log "$svc 当前已停用，无法确认由上次恢复暂停，未自动启动。如需继续，请先手动启动该服务，再按原范围重试。"; return 1; }
                 CB_SVC[resume_$svc]=1
-                plan+=("$svc 恢复后启动（上次暂停后未启动）")
+                plan+=("$svc 上次暂停 → 恢复后启动")
                 continue
             fi
             if [[ $svc == AdGuardHome && -f $tmp/light/agh-impact ]]; then
@@ -131,16 +131,19 @@ cb_preflight() {
                     return 1
                 fi
             fi
-            CB_SVC[$svc]=inactive; plan+=("$svc 保持停用")
+            CB_SVC[$svc]=inactive; plan+=("$svc 未运行 → 保持停用")
         else
             case ${CB_SVC[$svc]} in
-                reload) plan+=("$svc 重载") ;;
-                *) plan+=("$svc 重启") ;;
+                reload) plan+=("$svc 运行中 → 重载") ;;
+                pause) plan+=("$svc 运行中 → 先停服务，写入后启动") ;;
+                *) plan+=("$svc 运行中 → 重启") ;;
             esac
         fi
     done
     if [[ -n ${CB_SVC[ports]:-} ]]; then ui_row 防火墙 "仅同步关联的受管规则  ${CB_SVC[ports]}"; fi
-    if ((${#plan[@]})); then ui_row '服务计划' "${plan[*]}"; else ui_row '服务计划' '无需重启'; fi
+    if ((${#plan[@]})); then
+        for item in "${plan[@]}"; do ui_row '服务计划' "$item"; done
+    else ui_row '服务计划' '无需重启'; fi
     if [[ ${CB_SVC[ufw]:-} ]]; then log '  若已启用 UFW，按当前 SSH 及服务端口同步受管放行规则，保留其他规则。'; fi
     if ((${#CB_SVC_PARAMS[@]})); then ui_row '内核参数' "应用 ${#CB_SVC_PARAMS[@]} 项受管设置"; fi
     CB_SVC[cb_service_scope]=$cb_service_scope

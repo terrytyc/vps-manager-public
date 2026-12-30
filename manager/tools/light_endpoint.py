@@ -59,12 +59,17 @@ async def connect(endpoints, context, host, deadline):
     import asyncio
 
     pending = iter(enumerate(endpoints))
+    failed = asyncio.Event()
     no_h2 = False
 
     async def worker(delay):
         nonlocal no_h2
         if delay:
-            await asyncio.sleep(delay)
+            try:
+                async with asyncio.timeout(delay):
+                    await failed.wait()
+            except TimeoutError:
+                pass
         for i, (family, _, proto, remote) in pending:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
@@ -82,23 +87,24 @@ async def connect(endpoints, context, host, deadline):
                         ssl=context, server_hostname=host)
                 try:
                     tls = writer.get_extra_info('ssl_object')
-                    if tls is None:
-                        continue
-                    if tls.selected_alpn_protocol() == 'h2':
+                    if tls is not None and tls.selected_alpn_protocol() == 'h2':
                         return True
-                    no_h2 = True
+                    if tls is not None:
+                        no_h2 = True
                 finally:
                     # This probe sends no application data. Do not accumulate
                     # transports waiting for TLS close_notify on failed ALPN.
                     writer.transport.abort()
             except OSError:
-                continue
+                pass
+            # An immediate failure is a reason to try alternatives now.
+            failed.set()
         return False
 
     tasks = [asyncio.create_task(worker(0))]
     if len(endpoints) > 1:
         # A slow resolver may leave less than the usual stagger interval.
-        delay = min(.25, max(0, deadline - time.monotonic()) / 2)
+        delay = min(.25, max(0, deadline - time.monotonic()) / len(endpoints))
         tasks.append(asyncio.create_task(worker(delay)))
     try:
         for result in asyncio.as_completed(tasks):

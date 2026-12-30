@@ -48,12 +48,21 @@ patrol_mark() {
     fi
 }
 patrol_probe() {
-    local label=$1 rc probe=$2 callbacks
+    local label=$1 rc probe=$2 callbacks note=''
     shift
     set +e
-    (set -Eeuo pipefail; "$@") >/dev/null 2>&1
-    rc=$?
+    if [[ $probe == patrol_agh ]]; then
+        note=$(set -Eeuo pipefail; "$@" 2>/dev/null)
+        rc=$?
+    else
+        (set -Eeuo pipefail; "$@") >/dev/null 2>&1
+        rc=$?
+    fi
     set -e
+    # 只转述固定提示，不把探针原始输出带入日志或通知。
+    if [[ $rc == 0 && $note == '提示 本机 DNS 已应答，'* ]]; then
+        patrol_notes+=' · 本机 DNS 已应答，未验证实际分流规则'
+    fi
     # 保留真实握手结果。证书已加载时仍须报告未完成的交付记录。
     if [[ $probe == patrol_tls ]]; then
         callbacks=$(cert_pending_services) || return 1
@@ -92,10 +101,9 @@ patrol_agh_expected() {
         jq -e '.agh==true' "$STATE_DIR/stack.json" >/dev/null 2>&1
 }
 patrol_agh() {
-    local DOMAIN='' users=''
+    local DOMAIN='' users='' light_settings=''
     if declare -F light_installed >/dev/null && light_installed; then
-        light_agh_check || return 1
-        DOMAIN=$(jq -er '.DOMAIN | strings | select(length>0)' "$STATE_DIR/settings.json") || return 1
+        light_settings=$STATE_DIR/settings.json
     else
         users=$(agh_cert_users) || return 1
     fi
@@ -104,12 +112,14 @@ patrol_agh() {
         agh_cert_name_ready "$users" || return 1
     fi
     if [[ ${1:-} == paused ]]; then
+        if [[ $light_settings ]]; then light_agh_check || return 1; fi
         agh_check_as_user
         return
     fi
     # 单元被移除后，原进程仍可能正常响应 DNS。临时停止时由 service_paused 核对单元。
     agh_guard_unit || return 1
     [[ -x $AGH_BIN ]] && systemctl is-active --quiet AdGuardHome && agh_runtime_check || return 1
+    if [[ $light_settings ]]; then light_agh_probe "$light_settings" patrol; return; fi
     if [[ -z $DOMAIN ]]; then DOMAIN=$(agh_admin_data domain) || return 1; fi
     agh_health || return 1
     if [[ $users == @agh* ]]; then cert_live_check "$users" "$DOMAIN" 2 || return 1; fi

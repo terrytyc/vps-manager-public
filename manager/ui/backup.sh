@@ -171,7 +171,7 @@ cb_ui_list() {
     cb_ui_inventory points
 }
 cb_ui_pick() {
-    local UI_FOCUS='' CB_RESTORE_NOTES='' retry_op
+    local UI_FOCUS='' CB_RESTORE_NOTES='' retry_op state
     local action=$1 title id selection scope page=0 i limit total size=9 back_to_list rc
     local -a points records retry_parts
     case $action in
@@ -209,21 +209,38 @@ cb_ui_pick() {
         fi
         id=${points[page+selection-1]}
         if [[ $action != restore ]]; then break; fi
+        state=none
+        if [[ -t 0 ]]; then state=$(cb_engine retry-state "$id") || return 1; fi
         if ! scope=$(cb_available "$id" restore menu 2>"$WORK/scope-warnings"); then
-            cat "$WORK/scope-warnings" >&2
-            die '无法读取该恢复点，请重新选择。'
+            if [[ $state == none ]]; then
+                cat "$WORK/scope-warnings" >&2
+                die '无法读取该恢复点，请重新选择。'
+            fi
+            scope=''
         fi
         CB_RESTORE_NOTES=$(<"$WORK/scope-warnings")
-        if [[ $scope == 'retry: '* ]]; then
-            read -r -a retry_parts <<<"${scope#retry: }"
+        if [[ $scope == 'retry: '* || $state != none ]]; then
             ui_page '恢复备份 > 待重试'
             ui_restore_point '恢复点' "$id"
             printf '%s\n\n' "$CB_RESTORE_NOTES"
-            ui_options 9 "预览恢复（已选 ${#retry_parts[@]} 项）" 0 '返回上一级'
+            UI_FOCUS=0
+            if [[ $scope == 'retry: '* ]]; then
+                read -r -a retry_parts <<<"${scope#retry: }"
+                ui_options 9 "预览恢复（已选 ${#retry_parts[@]} 项）"
+                UI_FOCUS=9
+            elif [[ $scope ]]; then
+                ui_options 9 '重新选择原范围'
+                UI_FOCUS=9
+            fi
+            if [[ $state != none ]]; then ui_options 2 '放弃重试记录（保留备份）'; fi
+            ui_options 0 '返回上一级'
             ui_choice retry_op
             case $retry_op in
                 0) UI_FOCUS=$selection; continue ;;
-                9) cb_restore "$id" "${retry_parts[@]}"; return ;;
+                2) [[ $state != none ]] || die '没有可放弃的重试记录。'
+                   cb_single_abandon "$id" "$state"; return ;;
+                9) [[ $scope ]] || die '上次选择的组件当前不可用。'
+                   if [[ $scope == 'retry: '* ]]; then cb_restore "$id" "${retry_parts[@]}"; return; fi ;;
                 *) die '未完成的恢复只能重试原范围。' ;;
             esac
         fi

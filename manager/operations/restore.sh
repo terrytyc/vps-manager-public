@@ -87,7 +87,15 @@ cb_restore() (
             ($op=="seed-retained" and .=="var/lib/bark-server"))' "$tmp/plan.json" >/dev/null ||
             die '上次恢复未完成，且文件再次变更。请先核对现有配置与恢复点。'
         ui_row '继续上次恢复' '文件已发布，仅重试未完成的应用步骤。'
-    elif [[ -z $cb_diff ]]; then log '  所选组件与恢复点一致，无需恢复。'; ui_pause; return 0; fi
+    elif [[ -z $cb_diff ]]; then
+        # 时间和文件相同仍可能夹有独立任务，或实际的 cron 命令与开关不一致。
+        if [[ $restore_mode == with-system ]]; then
+            STATE_DIR=$cb_host$STATE_DIR daily_reuse || die '当前维护任务异常，请先在 5 → 3 核对。'
+        fi
+        log '  所选组件与恢复点一致，无需恢复。'
+        ui_pause
+        return 0
+    fi
     if [[ $MODE != light && -z $retry && ! -e $cb_host$STATE_DIR/settings.json && ! -e $cb_host$XRAY && ! -e $cb_host$SITE &&
           ( " $* " == *' xray '* || " $* " == *' nginx '* || " $* " == *' acme '* ) ]]; then
         [[ " $* " == *' xray '* && " $* " == *' nginx '* && " $* " == *' acme '* ]] ||
@@ -190,7 +198,6 @@ cb_restore() (
             guard_dirty=1
             guard_validate "$src$STATE_DIR/security.json" || die '安全策略校验失败，未恢复。'
         fi
-        cb_daily_validate "$src" "$at" || die '任务设置校验未通过'
         if [[ $at == none && ( -e $cb_host$STATE_DIR/daily.json || $(jq -r .time <<<"$info") != none ) ]]; then
             die '该备份未包含维护任务，无法覆盖现有计划。请改选含计划的系统备份。'
         fi
@@ -198,6 +205,7 @@ cb_restore() (
             off) action='停用' ;; none) action='无归档计划' ;; *) action="北京时间 $at" ;;
         esac
         ui_row '每日维护' "$action"
+        cb_daily_validate "$src" "$at" preview || die '任务设置校验未通过'
         if [[ $at != none ]]; then
             cb_daily_preflight "$tmp/cron" "$fresh" || die '维护任务冲突，请先核对，未执行恢复。'
         fi
@@ -365,7 +373,8 @@ cb_restore() (
         if ((guard_dirty)); then
             guard_restore || die '安全防护应用失败，请选择同一恢复点重试。'
         fi
-        cb_daily_restore "$at" || die '文件已恢复，计划应用失败。可选择同一恢复点和范围重试。'
+        STATE_DIR=$cb_host$STATE_DIR cb_daily_restore "$at" "$src$STATE_DIR/daily.json" ||
+            die '文件已恢复，计划应用失败。可选择同一恢复点和范围重试。'
     fi
     rm -f -- "$pending"
     if [[ $operation == seed-retained ]]; then rm -f -- "$cb_host$STATE_DIR/uninstalled.json"; fi

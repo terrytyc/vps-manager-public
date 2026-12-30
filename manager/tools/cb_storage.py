@@ -1100,7 +1100,11 @@ def main():
                     if 'policy' in inf:
                         pol=inf['policy']
                         print(f"    自动备份  每个组件保留 {pol['keep']} 份，去重"+('开启' if pol['dedup'] else '关闭'))
-        elif op=='delete-state':print(delete_state(i))
+        elif op in ('delete-state','retry-state'):print(delete_state(i))
+        elif op=='abandon-single':
+            state=delete_state(i)
+            need(state!='none' and rest==[state],'恢复进度已变化，未清除。请重新选择。')
+            restore_record(i).unlink()
         elif op=='delete':
             # 菜单确认期间可能建立新记录或完成另一轮重试，在管理锁内重新核对。
             state=delete_state(i)

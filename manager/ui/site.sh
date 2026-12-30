@@ -141,9 +141,14 @@ schedule_prompt() (
     draft=$(mktemp -d "$WORK/schedule.XXXXXXXX") || return 1
     trap 'rm -rf -- "$draft"' EXIT
     daily_plan "$draft" adopt || return 1
-    if ! daily_enabled; then daily_pick_items || return 0; fi
+    # 正常改时间不多问。接管独立任务或修复缺失组件时，保留原勾选供用户调整。
+    if ! daily_enabled || [[ -s $draft/before.independent ]] || ! daily_require_components >/dev/null 2>&1; then
+        daily_pick_items || return 0
+    fi
     if [[ $old == "$at" ]]; then
-        if daily_verify current >/dev/null 2>&1; then ui_feedback '维护时间未改变。'; return 0; fi
+        if [[ $(daily_json) == "$before" ]] && daily_verify current >/dev/null 2>&1; then
+            ui_feedback '维护时间未改变。'; return 0
+        fi
         ui_row 每日维护 "$at（北京时间）" '计划需要修复或合并'
         prompt='保留当前时间并修复维护计划？'
     else

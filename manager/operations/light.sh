@@ -134,7 +134,8 @@ light_agh_commit() (
     replaced=1
     if ((active)); then
         systemctl start AdGuardHome
-        agh_wait_configured
+        # 此时磁盘上的 settings.json 仍指向原站点，只探测本轮轻量配置。
+        agh_wait_configured '' "$1"
     fi
     if agh_cert_access_ready 2>/dev/null; then agh_release_cert_access; fi
 )
@@ -176,7 +177,7 @@ mode_downgrade() {
     if ((LIGHT_AGH)); then
         # 等待确认和备份期间站点、续期或软件包依赖可能变化，先复查再停止 DNS。
         uninstall_menu --switch-preview >/dev/null || die '站点卸载预检未通过，未转换 AdGuard Home。'
-        light_agh_commit
+        light_agh_commit "$STAGE/settings.json"
     fi
     uninstall_menu --switch-locked
     commit_config 1

@@ -138,6 +138,14 @@ cb_verify() {
     log '  清单、各组件 SHA-256 和解包内容校验通过。'
 }
 cb_details() { cb_engine details "$1"; }
+cb_single_abandon() {
+    ui_warn '只清除重试记录，不回滚已应用的更改。请核对服务状态。备份仍按原策略保留。'
+    yesno '确认放弃本次重试并保留备份？' n || { ui_feedback '已保留恢复点和重试记录。'; return 0; }
+    ui_report
+    lock_manager
+    cb_engine abandon-single "$1" "$2" || return 1
+    log '  已清除单个恢复点的重试记录，备份已保留。'
+}
 cb_delete() {
     local id=$1 state
     cb_details "$id" || return 1
@@ -232,8 +240,16 @@ cb_scheduled() {
         *) batch_add "定时备份已校验 $id" ;;
     esac
 }
+# 没有开关时不能展示新机默认项目。原文件损坏也应允许用户预览有效恢复点。
+cb_daily_current() (
+    local STATE_DIR=$1
+    if [[ ! -e $STATE_DIR/daily.json && ! -L $STATE_DIR/daily.json ]]; then ui_row '当前维护项目' '未配置'
+    elif ! daily_load >/dev/null 2>&1; then ui_row '当前维护项目' '开关异常，无法确认'
+    elif daily_enabled; then ui_row '当前维护项目' "$(daily_items)"
+    else ui_row '当前维护项目' '全部停用'; fi
+)
 cb_daily_validate() (
-    local src=$1 at=$2
+    local src=$1 at=$2 current=${cb_host:-}$STATE_DIR
     if [[ $at == none ]]; then [[ ! -f $src$STATE_DIR/daily.json ]]; return; fi
     [[ -f $src$STATE_DIR/daily.json ]] || die '恢复点缺少每日维护项目清单'
     local STATE_DIR=$src$STATE_DIR
@@ -256,12 +272,18 @@ cb_daily_validate() (
     else
         daily_enabled || die '恢复点启用了维护时间但所有项目均关闭。'
     fi
+    if [[ ${3:-} == preview ]]; then
+        cb_daily_current "$current"
+        if [[ $at == off ]]; then ui_row '恢复后项目' '全部停用'
+        else ui_row '恢复后项目' "$(daily_items)"; fi
+        if [[ $DAILY_OS == true ]]; then ui_warn '系统更新后如需重启，将在维护结束时自动重启整机。'; fi
+    fi
 )
 cb_daily_restore() {
     local at=$1
     if [[ $at == none ]]; then return 0; fi
     if [[ $at == off ]]; then at=03:15; fi
-    daily_load && daily_commit "$at"
+    daily_load && daily_commit "$at" restore "$2"
 }
 # 文件发布和服务应用可分别完成。在本机记录尚未执行完的操作，不把运行状态放进可搬移的归档。
 cb_mix_abandon() {
