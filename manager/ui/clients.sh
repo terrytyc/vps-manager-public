@@ -67,7 +67,7 @@ client_ports() {
 }
 clients() {
     local UI_FOCUS=''
-    local op i entry udp443=0 sr=1 UI_KEY_WIDTH=2
+    local op i entry udp443=0 sr=0 UI_KEY_WIDTH=2
     local -a protocols=('REALITY + Vision' 'REALITY + XHTTP' 'TLS + XHTTP')
     local -a names=@@{name}
     local -a ports
@@ -90,13 +90,13 @@ clients() {
         done
         ui_nav_line '' ''
         ui_options 9 "$(ui_toggle 'Vision 目标 UDP 443' "$udp443" 允许 默认)"
-        ui_options 10 "$(ui_toggle '导出格式' "$sr" 小火箭 '通用 VLESS')" 0 '返回上一级'
+        ui_options 10 "$(ui_toggle '导出格式' "$sr" 小火箭 '标准 VLESS')" 0 '返回上一级'
         if ((sr && udp443)); then
-            ui_nav_line '' '  仅 Vision 改用通用链接以允许目标 UDP 443，XHTTP 仍用小火箭。'
+            ui_nav_line '' '  仅 Vision 改用标准 VLESS 以允许目标 UDP 443，XHTTP 仍用小火箭。'
         elif ((sr)); then
             ui_nav_line '' '  小火箭默认使用 XUDP，TCP 连接启用快速打开。'
         else
-            ui_nav_line '' '  通用链接可导入 PassWall，进阶选项请在客户端核对。'
+            ui_nav_line '' '  V2Box、PassWall 可优先选用标准 VLESS，请核对客户端支持的传输方式。'
         fi
         ui_nav_line '' "$(ui_color '1;33' '  链接和二维码含连接凭据，请勿公开分享。')"
         ui_choice op
@@ -111,7 +111,7 @@ clients() {
 }
 export_clients() {
     # 仅导出时锁定并重新读取状态，避免等待选择期间生成已停用的节点。
-    local op=$1 qr=1 index=-1 i client_id vision_flow=xtls-rprx-vision sr_format=${3:-1}
+    local op=$1 qr=1 index=-1 i client_id vision_flow=xtls-rprx-vision sr_format=${3:-0}
     # UDP 443 是客户端对目标端口的策略，服务端保持标准 Vision。
     if [[ ${2:-0} == 1 ]]; then vision_flow+='-udp443'; fi
     lock_manager read

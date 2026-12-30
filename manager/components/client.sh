@@ -1,7 +1,7 @@
 encode() { jq -rn --arg s "$1" '$s|@uri'; }
 node() {
     local UI_LABEL_WIDTH=10 name=$1 p=$2 transport=$3 security=$4 path=${5-} query uri
-    local flow=${6:-xtls-rprx-vision} sr_format=${sr_format:-1}
+    local flow=${6:-xtls-rprx-vision} sr_format=${sr_format:-0}
     [[ $p != 0 ]] || return 0
     # 轻量模式客户端连接服务器 IP。SNI、Host 始终使用配置的 REALITY 目标。
     local address=$DOMAIN
@@ -46,7 +46,7 @@ node() {
         uri="vless://$client_id@$address:$p?$query#$name"
     fi
     ui_title "$name"
-    if ((sr_format)); then ui_row 格式 小火箭; else ui_row 格式 '通用 VLESS'; fi
+    if ((sr_format)); then ui_row 格式 小火箭; else ui_row 格式 '标准 VLESS'; fi
     ui_row 地址 "$address:$p"
     if ((index>=0)); then
         ui_row 协议 "VLESS + $security + $transport"
