@@ -23,7 +23,7 @@ daily_switch_info() {
     printf -v "$3" '%s' "$item_key"
 }
 daily_toggle() {
-    local switch_label key at previous before old new remaining
+    local switch_label key at previous before old new remaining mode=''
     daily_edit_load || return 1
     daily_switch_info "$1" switch_label key || return 1
     previous=$(xm_schedule_time) || previous=''
@@ -39,6 +39,10 @@ daily_toggle() {
     printf -v "$key" '%s' "$new"
     remaining=$(daily_items)
     printf -v "$key" '%s' "$old"
+    if [[ $new == false ]]; then
+        mode=disable
+        if [[ -n $remaining ]]; then daily_verify plan || return 1; fi
+    fi
     if [[ -z $remaining ]]; then
         log '  将移除每日计划，后续不再自动维护或推送结果。'
     elif [[ -z $previous ]]; then
@@ -68,7 +72,7 @@ daily_toggle() {
     [[ $before == "$(daily_json)" && $previous == "$(xm_schedule_time || :)" ]] || die '计划已变化，请重新选择'
     if [[ $new == true ]]; then daily_require_installed "$key" || return 1; fi
     printf -v "$key" '%s' "$new"
-    daily_commit "$at" || return 1
+    daily_commit "$at" "$mode" || return 1
     log '维护计划已保存。'
 }
 daily_off_warning() {

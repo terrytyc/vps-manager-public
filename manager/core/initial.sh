@@ -1,6 +1,6 @@
 # 初装参数仅存在于本次安装草稿。已有部署始终以 settings.json 为准。
 INITIAL_FILE=/root/vps-install.json
-INITIAL_READY=0 INSTALL_AGH_HASH='' INSTALL_AGH_PASSWORD='' INSTALL_BARK_TOKEN=''
+INITIAL_READY=0 INITIAL_TARGET_FILE='' INSTALL_AGH_HASH='' INSTALL_AGH_PASSWORD='' INSTALL_BARK_TOKEN=''
 export -n INSTALL_AGH_HASH INSTALL_AGH_PASSWORD INSTALL_BARK_TOKEN ID SID PRIV PUB
 initial_data() {
     if ! command -v python3 >/dev/null; then
@@ -55,6 +55,7 @@ initial_read() {
     fi
     initial_random || return 1
     (validate_settings fields) || return 1
+    if is_light; then INITIAL_TARGET_FILE=$1; fi
     INITIAL_READY=1
 }
 # 无人值守只使用指定位置的文件；多次预检、准备依赖和提交复用同一份草稿。

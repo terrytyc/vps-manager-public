@@ -522,9 +522,9 @@ batch_run() (
         # 写入表与开关之间断电时不得按旧开关执行计划外的系统更新或重启。
         if [[ $XM_SOURCE == scheduled ]]; then
             phase=核对计划与开关
-            daily_verify || die '定时任务与开关不一致，已取消本轮，请在 5 → 3 核对'
+            daily_verify plan || die '定时任务与开关不一致，已取消本轮，请在 5 → 3 核对'
         elif ((batch_light)); then
-            daily_check_mode || exit 1
+            daily_check_mode plan || exit 1
         fi
     fi
     for flag in "$DAILY_OS" "$DAILY_AGH" "$DAILY_XRAY" "$DAILY_GEO" "$DAILY_ACME" "$DAILY_BARK"; do

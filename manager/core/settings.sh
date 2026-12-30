@@ -1,14 +1,14 @@
 FIELDS=(DOMAIN ID SID PRIV PUB P_VIS P_REAL P_TLS REAL_PATH TLS_PATH DOMAIN_STRATEGY)
-MODE=full SERVER_IP='' LIGHT_AGH=0
+MODE=full SERVER_IP='' LIGHT_AGH=0 TLS_WAS_DISABLED=0
 is_light() { [[ ${MODE:-full} == light ]]; }
 light_installed() {
     local file=${1:-$STATE_DIR/settings.json}
     [[ -f $file && ! -L $file ]] && jq -e '.version==2 and .MODE=="light"' "$file" >/dev/null 2>&1
 }
 defaults() {
-    MODE=${1:-full} SERVER_IP='' LIGHT_AGH=0
+    MODE=${1:-full} SERVER_IP='' LIGHT_AGH=0 TLS_WAS_DISABLED=0
     DOMAIN='' ID='' SID='' PRIV='' PUB=''
-    INITIAL_READY=0 INSTALL_AGH_HASH='' INSTALL_AGH_PASSWORD='' INSTALL_BARK_TOKEN=''
+    INITIAL_READY=0 INITIAL_TARGET_FILE='' INSTALL_AGH_HASH='' INSTALL_AGH_PASSWORD='' INSTALL_BARK_TOKEN=''
     # 端口的上次值由 LAST_$k 间接读取，仅在停用时保存。
     # shellcheck disable=SC2034
     LAST_P_VIS='' LAST_P_REAL='' LAST_P_TLS=''
@@ -41,7 +41,11 @@ save_state() {
     local k last
     {
         for k in "${FIELDS[@]}"; do printf '%s\n%s\n' "$k" "${!k}"; done
-        if is_light; then printf 'MODE\nlight\nSERVER_IP\n%s\n' "$SERVER_IP"; fi
+        if is_light; then
+            printf 'MODE\nlight\nSERVER_IP\n%s\n' "$SERVER_IP"
+            # 仅在历史端口来自手动停用时标记。旧轻量配置沿用原有的升级恢复行为。
+            if [[ $TLS_WAS_DISABLED == 1 && -n ${LAST_P_TLS:-} ]]; then printf 'TLS_WAS_DISABLED\n1\n'; fi
+        fi
         for k in P_VIS P_REAL P_TLS; do
             last=LAST_$k
             if [[ ${!k} == 0 && -n ${!last:-} ]]; then printf '%s\n%s\n' "$last" "${!last}"; fi
@@ -57,10 +61,12 @@ read_state() {
     # 未标注模式的 V2 文件保持原有字节格式。轻量模式中 DOMAIN 只用于 REALITY 的目标与 SNI。
     MODE=$(jq -er 'if has("MODE") then .MODE else "full" end | select(.=="light" or .=="full")' "$1") ||
         die '未知的部署模式，请检查 settings.json'
-    SERVER_IP=''
+    SERVER_IP='' TLS_WAS_DISABLED=0
     if is_light; then
         SERVER_IP=$(jq -er '.SERVER_IP | strings | select(test("^[0-9A-Fa-f:.]+$"))' "$1") ||
             die '轻量模式缺少服务器 IP'
+        TLS_WAS_DISABLED=$(jq -er 'if has("TLS_WAS_DISABLED") then .TLS_WAS_DISABLED | select(.=="1") else "0" end' "$1") ||
+            die '轻量模式保留的 TLS 开关状态无效'
     fi
     for k in "${FIELDS[@]}"; do
         v=$(jq -er --arg k "$k" '.[$k]|strings' "$1") || die "缺少有效的 V2 参数 $k"

@@ -7,6 +7,9 @@ import socket
 import ssl
 import subprocess
 import sys
+import time
+
+CHECK_SECONDS = 8
 
 
 def address(value):
@@ -28,6 +31,7 @@ def interfaces():
 
 
 def check(server, host):
+    deadline = time.monotonic() + CHECK_SECONDS
     ip = address(server)
     if len(host) > 253 or not re.fullmatch(r'(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}', host):
         sys.exit('请输入完整目标主机名，不带协议、端口和路径。')
@@ -39,18 +43,42 @@ def check(server, host):
     context.minimum_version = ssl.TLSVersion.TLSv1_3
     context.set_ecdh_curve('X25519')
     context.set_alpn_protocols(['h2'])
-    # The OS chooses the preferred address. Only the supplied host is contacted.
-    family, kind, proto, _, remote = answers[0]
-    with socket.socket(family, kind, proto) as raw:
-        raw.settimeout(5)
-        raw.connect(remote)
-        with context.wrap_socket(raw, server_hostname=host) as connection:
-            if connection.selected_alpn_protocol() != 'h2':
-                sys.exit('目标未协商 HTTP/2，请更换已授权的 HTTPS 站点。')
+    # Keep the OS preference but try the other address family next. Reuse only
+    # the validated DNS results and the original certificate name.
+    endpoints = list(dict.fromkeys((af, kind, proto, remote) for af, kind, proto, _, remote in answers))
+    for i, endpoint in enumerate(endpoints):
+        if endpoint[0] != endpoints[0][0]:
+            endpoints.insert(1, endpoints.pop(i))
+            break
+    no_h2 = False
+    for i, (family, kind, proto, remote) in enumerate(endpoints):
+        start = time.monotonic()
+        remaining = deadline - start
+        if remaining <= 0:
+            break
+        budget = min(5, remaining / (len(endpoints) - i))
+        try:
+            with socket.socket(family, kind, proto) as raw:
+                raw.settimeout(budget)
+                raw.connect(remote)
+                handshake = start + budget - time.monotonic()
+                if handshake <= 0:
+                    continue
+                raw.settimeout(handshake)
+                with context.wrap_socket(raw, server_hostname=host) as connection:
+                    if connection.selected_alpn_protocol() == 'h2':
+                        return
+                    no_h2 = True
+        except OSError:
+            continue
+    if no_h2:
+        sys.exit('目标未协商 HTTP/2，请更换已授权的 HTTPS 站点。')
+    raise OSError
 
 
 def timeout(*_):
-    raise TimeoutError
+    # The overall deadline must not be caught as a single-address socket timeout.
+    sys.exit('目标检查超时，请检查网络和目标站点。')
 
 
 try:
@@ -67,7 +95,7 @@ try:
                 break
     elif action == 'check':
         signal.signal(signal.SIGALRM, timeout)
-        signal.alarm(8)
+        signal.alarm(CHECK_SECONDS)
         check(*args)
     else:
         sys.exit(1)

@@ -53,7 +53,7 @@ light_editor() {
         ui_choice op
         case $op in
             1) light_ip_ui ;;
-            2) light_target_ui ;;
+            2) light_target_ui "${INITIAL_TARGET_FILE:-$INITIAL_FILE}" ;;
             3) ask ID 'UUID 或自定义 ID' secret ;;
             4) ask SID 'ShortID' secret ;;
             5) ask PRIV 'REALITY 私钥，输入 r 随机生成' secret ;;
@@ -71,7 +71,12 @@ light_edit_endpoint() {
     begin_edit
     require_v2
     is_light || die '模式已变更，请重新进入。'
+    local old_ip=$SERVER_IP old_target=$DOMAIN
     case $1 in ip) light_ip_ui ;; target) light_target_ui ;; esac
+    if [[ $SERVER_IP == "$old_ip" && $DOMAIN == "$old_target" ]]; then
+        ui_feedback '未修改配置。'
+        return 0
+    fi
     light_target_check || return 1
     apply_changes 0 0
 }

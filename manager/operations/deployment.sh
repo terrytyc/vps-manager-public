@@ -328,7 +328,7 @@ stack_uninstall_apps() (
         if ((a)); then disabled+=(agh); fi
         if ((b)); then disabled+=(bark); fi
     fi
-    if ((${#disabled[@]})); then daily_disable "${disabled[@]}"; fi
+    if ((${#disabled[@]})); then daily_disable "${disabled[@]}" || die '无法关闭对应的维护项目，取消组件卸载'; fi
     if ((a)); then agh_remove; fi
     if ((b)); then bark_uninstall; fi
     if ((n)); then

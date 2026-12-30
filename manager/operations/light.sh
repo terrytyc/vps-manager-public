@@ -71,7 +71,7 @@ light_apply() (
 light_agh_prepare() {
     agh_config_safe && component_agh_managed || die '无法确认 AdGuard Home 归属，未切换。'
     install -m 0600 "$AGH_CONF" "$WORK/agh.before"
-    light_agh_convert "$WORK/agh.before" >"$WORK/agh.local"
+    light_agh_convert "$WORK/agh.before" "$DNS_JSON" >"$WORK/agh.local" || exit 1
     light_agh_check "$WORK/agh.local"
     agh_check_as_user "$AGH_BIN" "$WORK/agh.local" || die '本机 DNS 配置预检失败。'
 }
@@ -173,7 +173,7 @@ mode_switch() (
         MODE=full SERVER_IP='' DOMAIN=''
         ask DOMAIN '自有站点域名'
         [[ -n $DOMAIN ]] || return 0
-        P_TLS=${LAST_P_TLS:-0}
+        if [[ $TLS_WAS_DISABLED == 1 ]]; then P_TLS=0; else P_TLS=${LAST_P_TLS:-0}; fi
         if [[ $P_TLS != 0 && ( $P_TLS == "$P_VIS" || $P_TLS == "$P_REAL" ) ]]; then
             ui_warn '原 TLS 独立端口已用于 REALITY，本次保留停用状态。'
             P_TLS=0
@@ -185,7 +185,8 @@ mode_switch() (
     else
         uninstall_menu --switch-preview
         MODE=light SERVER_IP='' DOMAIN='' LIGHT_AGH=0
-        if [[ $P_TLS != 0 ]]; then LAST_P_TLS=$P_TLS P_TLS=0; fi
+        if [[ $P_TLS != 0 ]]; then LAST_P_TLS=$P_TLS P_TLS=0
+        elif [[ -n ${LAST_P_TLS:-} ]]; then TLS_WAS_DISABLED=1; fi
         light_ip_ui
         [[ -n $SERVER_IP ]] || return 0
         light_target_ui

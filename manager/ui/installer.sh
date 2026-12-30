@@ -182,7 +182,7 @@ install_bark_ready() {
 install_profile() {
     local UI_FOCUS='' op file field n policy
     local -a names=("${FIELDS[@]}" DNS_JSON LAST_P_VIS LAST_P_REAL LAST_P_TLS MODE SERVER_IP LIGHT_AGH
-                    INITIAL_READY INSTALL_AGH_HASH INSTALL_AGH_PASSWORD INSTALL_BARK_TOKEN) saved=()
+                    TLS_WAS_DISABLED INITIAL_READY INITIAL_TARGET_FILE INSTALL_AGH_HASH INSTALL_AGH_PASSWORD INSTALL_BARK_TOKEN) saved=()
     for field in "${names[@]}"; do saved+=("${!field-}"); done
     while :; do
         ui_page '安装与重装 > 配置来源'

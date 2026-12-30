@@ -74,7 +74,7 @@ cb_svc_nginx() (
 )
 # 轻量模式没有反代和证书。按同一份管理参数生成期望的入口，避免把完整模式的回落、TLS 等带回本机。
 cb_light_inbounds() (
-    local src=$1 STAGE=$2/light scope=${3:-} dns impact
+    local src=$1 STAGE=$2/light scope=$3 host=${4:-seed} dns impact
     mkdir -p "$STAGE/config" || exit 1
     cp -- "$src$STATE_DIR/settings.json" "$STAGE/settings.json" || exit 1
     render_inbounds || exit 1
@@ -86,8 +86,12 @@ cb_light_inbounds() (
         die 'Xray DNS 与轻量模式管理参数不匹配。'
     dns=$(jq -ce '.dns' "$STAGE/dns") || exit 1
     impact=$(dns_agh_impact "$dns" 53335) || die '无法核对 Xray DNS。'
-    if [[ $impact != none && $scope != *' agh '* ]]; then
-        if [[ -z $scope ]] && systemctl is-active --quiet AdGuardHome && light_agh_check "$cb_host$AGH_CONF"; then return 0; fi
+    if [[ $impact == none ]]; then return 0; fi
+    if [[ $scope == *' agh '* ]]; then
+        # 联合恢复由 cb_svc_agh 校验候选配置。已有主机还需按服务计划区分停用和恢复时暂停。
+        if [[ $host == live ]]; then printf '%s\n' "$impact" >"$STAGE/agh-impact" || exit 1; fi
+    else
+        if [[ $host == live ]] && systemctl is-active --quiet AdGuardHome && light_agh_check "$cb_host$AGH_CONF"; then return 0; fi
         if [[ $impact == shared ]]; then
             ui_warn 'Xray 引用了本机 AdGuard Home，未确认其可用，请核对备用 DNS。'
         else
@@ -96,7 +100,7 @@ cb_light_inbounds() (
     fi
 )
 cb_svc_xray() (
-    local cb_host=$1 target=$2 cert=$3 tmp=$4 site=$5 d=$2$CONF handover=0 udp_tls=0
+    local cb_host=$1 target=$2 cert=$3 tmp=$4 site=$5 scope=$6 d=$2$CONF handover=0 udp_tls=0
     # shellcheck disable=SC2034
     local STAGE=$tmp
     [[ -x $cb_host$XRAY && -d $d && -s $target$UNIT ]] || die '未找到 Xray 程序、配置或服务单元。'
@@ -111,7 +115,7 @@ cb_svc_xray() (
         if xray_h3 "$d" "$P_TLS"; then udp_tls=$P_TLS; fi
     fi
     if [[ ${MODE:-full} == light ]]; then
-        cb_light_inbounds "$target" "$tmp" || exit 1
+        cb_light_inbounds "$target" "$tmp" "$scope" live || exit 1
     else
         jq -es --slurpfile params "$target$STATE_DIR/settings.json" \
         --argjson vis "$P_VIS" --argjson real "$P_REAL" --argjson tls "$P_TLS" --argjson udp "$udp_tls" \
@@ -255,7 +259,7 @@ cb_svc_validate() (
         if [[ $cb_service_scope == *' xray '* ]]; then
             read_state "$settings" && validate_settings fields || exit 1
             rotations+=("$ROTATE")
-            cb_svc_xray "$cb_host" "$x" "$cert" "$tmp" "$site" || exit 1
+            cb_svc_xray "$cb_host" "$x" "$cert" "$tmp" "$site" "$cb_service_scope" || exit 1
         fi
     elif [[ $cb_service_scope == *' xray '* || $cb_service_scope == *' nginx '* || $cb_service_scope == *' acme '* ]]; then
         if [[ $cb_service_scope != *' xray '* ]] && cb_xray_removed "$cb_host"; then
@@ -280,7 +284,7 @@ cb_svc_validate() (
         fi
         if [[ $cb_service_scope == *' xray '* ]]; then
             rotations+=("$ROTATE")
-            cb_svc_xray "$cb_host" "$x" "$cert" "$tmp" "$site" || exit 1
+            cb_svc_xray "$cb_host" "$x" "$cert" "$tmp" "$site" "$cb_service_scope" || exit 1
         fi
         if [[ $cb_service_scope == *' nginx '* || $cb_service_scope == *' acme '* ]]; then
             if [[ $cb_service_scope == *' nginx '* ]]; then rotations+=("${ROTATE%/*}/nginx"); fi

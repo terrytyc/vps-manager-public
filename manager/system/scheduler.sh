@@ -23,10 +23,8 @@ daily_check_mode() {
         fi
         return 0
     fi
-    if [[ $DAILY_AGH == true && ! -s $AGH_CONF ]]; then
-        log '轻量模式维护需要已部署的本机 AdGuard Home，请核对配置或关闭该项目。'
-        return 1
-    fi
+    # 只核对模式时，缺组件由巡检或各更新任务分别报告，不阻止停用其他项目。
+    if [[ ${1:-} == plan ]]; then return 0; fi
     daily_require_components
 }
 daily_load() {
@@ -77,6 +75,10 @@ daily_require_installed() {
             [[ -x $XRAY && -f $UNIT ]] && return 0
             target=Xray ;;
         DAILY_AGH)
+            if declare -F light_installed >/dev/null && light_installed && [[ ! -s $AGH_CONF ]]; then
+                log '轻量模式维护需要已部署的本机 AdGuard Home，请核对配置或关闭该项目。'
+                return 1
+            fi
             [[ -x $AGH_BIN && -f $AGH_UNIT ]] && return 0
             target='AdGuard Home' ;;
         DAILY_BARK)
@@ -233,7 +235,8 @@ daily_verify() (
         if [[ -s $dir/before.managed ]]; then daily_missing_hint; return 1; fi
         return 0
     fi
-    daily_check_mode "${1:-}" || return 1
+    if [[ $mode == inspect || ${1:-} == time ]]; then daily_check_mode plan || return 1
+    else daily_check_mode "${1:-}" || return 1; fi
     if daily_enabled; then
         if [[ ! -s $STATE_DIR/daily.json ]] || ! at=$(xm_schedule_time); then
             log '统一维护计划缺失或异常，请用菜单 5 → 3 → 2 检查'; return 1
@@ -279,7 +282,8 @@ daily_checked_time() {
 daily_commit() (
     local hhmm=$1 d file=$STATE_DIR/daily.json daily_stage_file='' daily_backup_mode=''
     [[ $hhmm =~ ^([01][0-9]|2[0-3]):[0-5][0-9]$ ]] || die '请使用北京时间 HH:MM'
-    daily_check_mode || return 1
+    if [[ ${2:-} == disable ]]; then daily_check_mode plan || return 1
+    else daily_check_mode || return 1; fi
     d=$(mktemp -d "$WORK/daily.XXXXXXXX")
     trap 'rm -rf -- "$d"; if [[ -n $daily_stage_file ]]; then rm -f -- "$daily_stage_file"; fi' EXIT
     if [[ -e $file || -L $file ]]; then
@@ -288,6 +292,8 @@ daily_commit() (
     fi
     daily_plan "$d" "${2:-}" || exit 1
     if daily_enabled; then
+        # 只关闭项目不能顺带修复或重建其他维护任务。按原开关核对，提交前还会复查快照。
+        if [[ ${2:-} == disable ]]; then daily_verify plan || exit 1; fi
         [[ -s /root/config_xray.sh && ! -L /root/config_xray.sh ]] || die '请先将本脚本安装到 /root/config_xray.sh'
     fi
     daily_render "$hhmm" > "$d/job" || exit 1
@@ -371,7 +377,7 @@ daily_disable() {
         if ((present==1)); then return 0; fi
         ((present==0)) || return 1
     fi
-    at=$(xm_schedule_time) || at=03:15
+    at=$(xm_schedule_time) || { log '无法确认原维护时间，请先在 5 → 3 核对，未修改计划。'; return 1; }
     for item in "$@"; do
         case $item in
             os) DAILY_OS=false ;; agh) DAILY_AGH=false ;; xray) DAILY_XRAY=false ;;
@@ -379,7 +385,7 @@ daily_disable() {
         esac
     done
     # 最后一项停用后保留全关状态。仅明确卸载整套管理设置时删除该文件。
-    daily_commit "$at"
+    daily_commit "$at" disable
 }
 set_schedule() {
     local target=$1 selected=${2:-} item

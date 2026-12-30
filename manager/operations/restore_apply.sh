@@ -122,6 +122,14 @@ cb_preflight() {
                 plan+=("$svc 恢复后启动（上次暂停后未启动）")
                 continue
             fi
+            if [[ $svc == AdGuardHome && -f $tmp/light/agh-impact ]]; then
+                if [[ $(<"$tmp/light/agh-impact") == shared ]]; then
+                    ui_warn 'AdGuard Home 将保持停用，请核对 Xray 的备用 DNS。'
+                else
+                    log 'Xray DNS 依赖本机 AdGuard Home，恢复后该服务仍将停用。请先启动服务或改选含可用备用 DNS 的恢复点。'
+                    return 1
+                fi
+            fi
             CB_SVC[$svc]=inactive; plan+=("$svc 保持停用")
         else
             case ${CB_SVC[$svc]} in

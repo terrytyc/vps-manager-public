@@ -383,7 +383,7 @@ uninstall_components() {
     if ((${#disable_jobs[@]})); then
         if daily_present; then
             daily_edit_load || die '请先检查每日任务开关'
-            daily_plan "$(mktemp -d "$WORK/jobs.XXXXXXXX")" || die '每日任务预检失败，未移除服务'
+            daily_verify plan || die '每日任务预检失败，未移除服务'
         elif (( $? != 1 )); then
             die '读取 root 定时任务失败，未移除服务'
         fi
