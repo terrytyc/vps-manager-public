@@ -1,0 +1,10 @@
+Type=exec
+User=$AGH_USER
+Group=$AGH_GROUP
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=${AGH_CONF%/*} $AGH_WORK
+CapabilityBoundingSet=

@@ -1,0 +1,539 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#f5f6f8"><meta name="description" content="同时查看世界各地的当地时间，拖动时间轴换算时差，寻找适合大家的会议时间。">
+<title>昼夜 · 世界时钟与会议规划</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Ccircle cx='20' cy='20' r='20' fill='%23142b43'/%3E%3Cpath d='M4 18a16 16 0 0 1 32 0' fill='%23ff8953'/%3E%3Cpath stroke='white' stroke-width='2' d='M4 21h32M9 26h22M14 31h12'/%3E%3C/svg%3E">
+<style>
+:root{--ink:#182636;--sub:#616f80;--edge:#e3e7ec;--accent:#d8552b;--paper:#f5f6f8;font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;color:var(--ink);background:var(--paper);font-variant-numeric:tabular-nums}
+*{box-sizing:border-box}
+body,h1,h2,h3,p{margin:0}
+button,input{font:inherit;color:inherit}
+button{background:none;border:0;padding:0;display:inline-flex;align-items:center;justify-content:center;gap:7px;cursor:pointer;white-space:nowrap}
+button:disabled{opacity:.43;cursor:default}
+button:focus-visible,input:focus-visible,summary:focus-visible{outline:3px solid #4582e7;outline-offset:3px}
+button:active:not(:disabled){transform:scale(.98)}
+svg{display:block;flex-shrink:0}
+.wrap{width:min(1120px,91%);margin:auto}
+.bar,.flex,.row,.city-top,.smallrow,.foot{display:flex;align-items:center}
+.bar,.row,.city-top,.foot{justify-content:space-between}
+.flex{gap:12px}
+.bar{height:76px;border-bottom:1px solid #dce1e6}
+.logo{font-weight:750;font-size:21px;letter-spacing:.02em;gap:10px}
+.brand{font-size:14px;font-weight:500;letter-spacing:.03em;color:#727d8a}
+.switch{display:flex;background:#e8ebef;border-radius:11px;padding:3px}
+.switch button{padding:6px 13px;border-radius:8px;color:var(--sub);font-size:13px;font-weight:550}
+.switch [aria-pressed=true]{background:white;color:var(--ink);box-shadow:0 1px 4px #14273d1c}
+.title{margin:32px 0 20px}
+h1{font-size:30px;letter-spacing:-.6px}
+h2{font-size:21px;letter-spacing:-.4px}
+.pill{font-size:12px;color:#347458;display:inline-flex;align-items:center;gap:6px}
+.pill:before{content:"";background:#399b71;box-shadow:0 0 0 4px #399b7116;width:7px;height:7px;border-radius:50%}
+.pill.plan{color:var(--accent)}
+.pill.plan:before{background:var(--accent);box-shadow:0 0 0 4px #e4602715}
+.btn{height:39px;padding:0 15px;font-size:14px;font-weight:550;border-radius:11px;border:1px solid #dadfe7;background:white;transition:background .15s}
+.btn:hover:not(:disabled),.icon:hover,.option:hover{background:#eef1f5}
+.dark{background:#1d2d40;color:white;border-color:#1d2d40}
+.dark:hover:not(:disabled){background:#324860}
+.icon{height:36px;width:36px;border-radius:50%}
+#cards{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px}
+.city{isolation:isolate;position:relative;height:clamp(276px,26.5vw,318px);padding:20px 24px;border-radius:22px;overflow:hidden;box-shadow:inset 0 0 0 1px #15213805,0 2px 4px #14223305;background:var(--sky);color:var(--text)}
+.city-name{min-width:0}
+.art{position:absolute;bottom:0;left:0;width:100%;height:100%;z-index:-1}
+.orb{transform:scaleX(var(--orb,1));transform-box:fill-box;transform-origin:center}
+.city-top{height:32px}
+.city-name{font-weight:650;font-size:20px;line-height:1.3;white-space:nowrap}
+.city-name small{font-size:12px;font-weight:500;opacity:.77;margin-left:9px;vertical-align:2px}
+.more{width:34px;height:32px;border-radius:50%;background:#ffffff30;margin-right:-6px}
+.more:hover{background:#ffffff52}
+.clock{font:500 clamp(46px,4.45vw,60px)/1.15 "Helvetica Neue",Arial,sans-serif;letter-spacing:-.045em;margin:8px 0 4px;font-variant-numeric:tabular-nums}
+.secs{font-size:.49em;opacity:.8;letter-spacing:-.035em;margin-left:4px}
+.date{display:flex;align-items:center;gap:9px;font-size:14px;opacity:.92}
+.diff{font-size:12px;padding-left:9px;border-left:1px solid #68738461}
+.city.night .diff{border-color:#ffffff56}
+.panel{margin:23px 0 0;background:white;border:1px solid var(--edge);border-radius:22px;padding:23px 26px 20px;box-shadow:0 2px 3px #17243c03}
+.tools{display:flex;align-items:center;gap:10px}
+.datebox{display:flex;align-items:center;border:1px solid var(--edge);border-radius:11px;height:39px}
+.datebox .icon{border-radius:10px;width:32px}
+.pick{display:flex;align-items:center;gap:7px;font-size:14px;font-weight:550;position:relative;cursor:pointer;padding:0 4px}
+.pick input{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer}
+.pick:focus-within{outline:2px solid #4582e7}
+.pick input:focus-visible{opacity:1;background:white;outline:none;font-size:13px}
+.pick input:focus-visible::-webkit-calendar-picker-indicator{width:13px;height:13px;margin:0;padding:0}
+.pick input::-webkit-calendar-picker-indicator{width:100%;height:100%;cursor:pointer}
+.current{color:var(--accent);background:#fff3ec;border:0;padding-inline:12px}
+.current:hover:not(:disabled){background:#ffe6d7}
+.key{font-size:12px;gap:15px;color:var(--sub)}
+.key span{display:flex;gap:6px;align-items:center}
+.key span:before{content:'';width:10px;height:10px;border-radius:3px;background:#e7ecf4}
+.key span:first-child:before{background:#ffe2b1}
+.key span:nth-child(2):before{background:#f5f6f8;border:1px solid #e8ebee}
+.hint{color:var(--sub);font-size:13px}
+#axis{--left:168px;--point:50%;position:relative;padding:16px 0 12px;margin-top:22px;display:grid;gap:10px;border-radius:10px}
+.zone{display:grid;grid-template-columns:var(--left) minmax(0,1fr);align-items:center}
+.track{display:flex;gap:2px;overflow:hidden;border-radius:9px;height:43px}
+.cell{display:grid;place-items:center;flex:1 1 0;min-width:0;font:500 13px Arial,sans-serif;border-radius:4px;background:#e7ecf4;color:#53647d}
+.cell.day{background:#f3f5f7;color:#617080}
+.cell.work{background:#ffe7bd;color:#734315}
+.cell.mid{background:#d5deeb;color:#354c6c;font-weight:600}
+.cell em{font-style:normal;font-size:10px}
+.zlabel{display:flex;gap:7px;align-items:baseline;padding-right:13px}
+.zlabel b{font-size:15px;flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.zlabel span{font-size:14px;font-weight:600}
+.zone small{display:block;color:var(--sub);font-size:12px;margin-top:2px}
+.rail{position:absolute;left:var(--left);right:0;top:0;bottom:0;pointer-events:none}
+.pin{position:absolute;height:calc(100% - 10px);width:2px;left:var(--point);top:8px;background:#e26538;transform:translateX(-50%);box-shadow:0 0 0 2px #ffffffb3}
+.pin:before{content:"";position:absolute;top:-2px;left:-5px;width:12px;height:12px;border-radius:50%;background:#e26538;box-shadow:0 0 0 3px white}
+.pin:after{content:"";position:absolute;bottom:-1px;left:-2px;width:6px;height:6px;background:#e26538;border-radius:50%}
+#range{width:calc(100% + 22px);height:100%;position:absolute;left:-11px;top:0;pointer-events:auto;cursor:ew-resize;margin:0;opacity:0;touch-action:pan-y}
+#range::-webkit-slider-thumb{-webkit-appearance:none;width:22px}
+#range:focus-visible+.pin{box-shadow:0 0 0 3px #234b8370}
+.rangeRow{margin:18px 0 0;flex-wrap:wrap;gap:10px}
+.bottom{margin-top:14px;border-top:1px solid var(--edge);padding-top:17px;gap:14px;flex-wrap:wrap}
+.bottom .hint{font-size:13px;line-height:1.65}
+.bottom strong{font-size:14px;font-weight:600}
+.stamp{padding:5px 9px;font-size:15px;width:98px;border:1px solid var(--edge);border-radius:9px;background:white}
+.stamp::-webkit-calendar-picker-indicator{display:none}
+.foot{padding:20px 2px 32px;font-size:13px;color:var(--sub);gap:12px}
+.foot button:hover{color:var(--ink);text-decoration:underline}
+dialog{border:0;border-radius:21px;padding:22px;width:min(390px,92%);max-height:86dvh;box-shadow:0 18px 80px #101b3340;color:var(--ink);overscroll-behavior:contain}
+dialog::backdrop{background:#152b4355;backdrop-filter:blur(3px)}
+dialog .row{margin-bottom:12px}
+dialog p{font-size:14px;line-height:1.8;color:var(--sub);margin:12px 0}
+#search{width:100%;padding:11px 13px;border:1px solid #d8dfe6;border-radius:10px;margin:2px 0 12px;font-size:16px}
+#list{overflow:auto;max-height:49dvh}
+.option{width:100%;border-radius:9px;padding:11px;justify-content:space-between}
+.option span{color:var(--sub);font-size:13px}
+.remove{color:#b1352d}
+textarea{width:100%;height:145px;border:1px solid var(--edge);border-radius:9px;padding:12px;font:inherit}
+#status{position:fixed;bottom:28px;left:50%;transform:translateX(-50%);padding:10px 20px;color:white;background:#1b2c41f0;box-shadow:0 6px 20px #10182024;border-radius:20px;white-space:nowrap;z-index:4;font-size:14px}
+#status:empty{display:none}
+@media(min-width:901px){#cards:has(>:last-child:nth-child(2)),#cards:has(>:last-child:nth-child(4)){grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:900px){.wrap{width:94%}
+#cards{gap:12px}
+.city{padding:13px 15px;height:246px}
+.city-name{font-size:17px}
+.city-name small{margin-left:5px;font-size:11px}
+.clock{font-size:41px}
+.date{font-size:12px;gap:6px}
+.diff{padding-left:6px}
+.panel{padding:17px}
+.title{margin:22px 0 15px}
+.bar{height:65px}
+#axis{--left:128px}
+.zlabel{display:block;line-height:1.3}
+.zlabel span{margin-left:6px;font-size:13px}
+.cell{font-size:11px}
+.tools{gap:6px}}
+@media(max-width:740px){.wrap{width:92%}
+.brand{display:none}
+.bar{height:61px}
+.logo{font-size:19px;gap:7px}
+.logo svg{width:29px}
+.switch button{padding:5px 10px;font-size:12px}
+h1{font-size:23px}
+h2{font-size:19px}
+.title{margin:17px 0 13px}
+.btn{height:35px;padding:0 11px;font-size:13px;gap:5px}
+.flex{gap:9px}
+#cards{grid-template-columns:1fr;gap:11px}
+.city{height:141px;border-radius:17px;padding:12px 17px}
+.city-name{font-size:18px}
+.city-name small{font-size:11px;margin-left:8px}
+.city-top{height:27px}
+.clock{font-size:41px;margin:3px 0}
+.date{font-size:12px}
+.art{width:69%;left:auto;right:0;height:104%;mask-image:linear-gradient(to right,transparent,#000 61%)}
+.city:after{content:"";position:absolute;inset:0;z-index:-1;background:linear-gradient(90deg,var(--sky),transparent 86%)}
+.panel{margin-top:15px;border-radius:17px;padding:15px 13px}
+.panel>.row:first-child{display:block}
+.tools{margin-top:12px;justify-content:space-between}
+.datebox{height:35px}
+.datebox .icon{width:26px}
+.pick{font-size:13px;gap:4px}
+.rangeRow{margin-top:13px}
+.rangeRow .hint{display:none}
+.key{font-size:11px;gap:12px}
+.key span{gap:4px}
+#axis{--left:76px;margin-top:10px;gap:7px}
+.zlabel{padding:0;line-height:1.4}
+.zlabel b{font-size:13px}
+.zlabel span{display:block;margin:0;font-size:13px}
+.zone small{display:none}
+.cell{font-size:9px;min-width:0;border-radius:2px}
+.cell em{font-size:0}
+.cell:not(:nth-child(3n+1)){font-size:0}
+.track{height:37px;gap:1px;border-radius:6px}
+.bottom{margin-top:5px;gap:12px}
+.bottom .flex{width:100%;justify-content:space-between}
+.foot{font-size:12px;padding-top:14px}
+.stamp{font-size:16px;width:90px}}
+@media(min-width:741px) and (max-width:980px){.city-name small{font-size:10px;margin-left:4px}
+.city-name.long{font-size:14px}
+.city-name.long small{display:block;margin:0}
+.clock{font-size:38px}
+.diff{font-size:11px}
+.city{padding-inline:12px}}
+@media(min-width:741px){#cards:has(>:nth-child(5):last-child){grid-template-columns:repeat(6,minmax(0,1fr))}
+#cards:has(>:nth-child(5):last-child) .city{grid-column:span 2}
+#cards:has(>:nth-child(5):last-child) .city:nth-child(n+4){grid-column:span 3}}
+@media(max-width:369px){.tools{flex-wrap:wrap}
+.datebox{flex:1}
+.pick{font-size:12px}
+.stamp{width:76px}
+.tools .current{padding:0 7px}
+.tools{gap:4px}
+.city{padding:11px 14px}
+.city-name.long{font-size:16px}
+.zlabel b{font-size:11px}}
+@media(max-width:740px){.zlabel b{max-width:74px;display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.clock{margin-top:5px}}
+</style></head>
+<body>
+<header class="wrap bar">
+<div class="flex logo"><svg width="36" height="36" viewBox="0 0 40 40" aria-hidden="true"><path d="M2 19a18 18 0 0 1 36 0" fill="#ed7344"/><path d="M2 22h36l-1 4H3zm3 7h30l-4 4H9zm8 7h14a19 19 0 0 1-14 0" fill="#1c3045"/></svg>昼夜 <span class="brand">Meridian</span></div>
+<div class="switch" aria-label="时间格式"><button id="h24">24 小时</button><button id="h12">12 小时</button></div></header>
+<main class="wrap">
+<div class="row title"><div class="flex"><h1>世界时钟</h1><span class="pill" id="live">实时</span></div><button class="btn dark" id="add"><svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M10 3v14M3 10h14"/></svg>添加城市</button></div>
+<section id="cards" aria-label="城市时间"></section>
+<section class="panel" aria-label="跨时区会议规划">
+<div class="row"><h2>时间对照</h2><div class="tools">
+<div class="datebox"><button class="icon" id="prev" aria-label="前一天"><svg width="16" height="16" viewBox="0 0 20 20"><path d="M12 4l-6 6 6 6" fill="none" stroke="currentColor" stroke-width="1.8"/></svg></button>
+<label class="pick"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M7 3v5m10-5v5M3 11h18"/></svg><span id="day"></span><input type="date" min="1970-01-01" max="2099-12-31" id="calendar" aria-label="基准日期"></label>
+<button class="icon" id="next" aria-label="后一天"><svg width="16" height="16" viewBox="0 0 20 20"><path d="M8 4l6 6-6 6" fill="none" stroke="currentColor" stroke-width="1.8"/></svg></button></div>
+<input type="time" class="stamp" id="time" aria-label="基准城市时间"><button id="now" class="btn current">回到现在</button></div></div>
+<div class="row rangeRow"><div class="flex key"><span>工作时间</span><span>日间</span><span>夜间</span></div><p class="hint" id="hint"></p></div>
+<div id="axis"></div>
+<div class="row bottom"><div><strong id="common"></strong><p class="hint" id="detail"></p></div>
+<button class="btn" id="copy"><svg width="16" height="16" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.7"><rect x="8" y="8" width="13" height="13" rx="2.5"/><path d="M15 5V4a1 1 0 0 0-1-1H4a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h1"/></svg>复制会议时间</button></div>
+</section></main>
+<footer class="wrap foot"><span>昼夜 · Meridian</span><button id="info">时区与数据说明</button></footer>
+<dialog id="modal"><div class="row"><h2 id="heading"></h2><button class="icon" aria-label="关闭" id="close"><svg width="18" height="18" viewBox="0 0 20 20" stroke="currentColor" fill="none" stroke-width="1.6" stroke-linecap="round"><path d="M4 4l12 12M16 4L4 16"/></svg></button></div><div id="content"></div></dialog>
+<div id="status" role="status"></div>
+<script>
+'use strict';
+
+// 每座城市的风景直接绘制，时间改变时只切换光照。
+const palettes={
+  night:['#13284a','#345482','#a7aaca','#657da2','#3f5a86','#223f6a','#122b4f','#0b1c34','#fff5ca'],
+  dawn:['#ffe1cb','#ffbd96','#ffe0a5','#d39488','#be7976','#79556c','#4e405d','#302c49','#fff8dc'],
+  evening:['#ffd9b4','#f9a474','#ffcb72','#dc8664','#aa6467','#7f4a60','#503958','#262644','#fffbd6'],
+  cool:['#cce7f8','#a5d9ed','#fff2d5','#97b9c9','#699bb4','#3d748f','#28536e','#193a54','#fffbea'],
+  warm:['#ffebcd','#ffd9a2','#fff3cc','#e1ae77','#c88259','#a96147','#744537','#483337','#fffdf4'],
+  green:['#c6e5e5','#8acdd6','#ffeec7','#7eafb2','#5c929a','#386b77','#244957','#11323e','#fff6d2']
+};
+function scene(el,id,h,i){
+ const mood=h<6||h>=19?'night':h<9?'dawn':h>=16?'evening':['green','warm','cool'][id%3];
+ if(el.dataset.sky===mood)return;
+ el.dataset.sky=mood;
+ const [sky,air,light,fog,far,mid,near,ink,sun]=palettes[mood],night=mood==='night';
+ el.classList.toggle('night',night);
+ el.style.setProperty('--sky',sky);el.style.setProperty('--text',night?'#f8fbff':'#192939');
+ let seed=id+189,rand=()=>((seed=seed*16807%2147483647)/2147483647);
+ let s=`<defs><linearGradient id="sky${i}" x2="0" y2="1"><stop stop-color="${sky}"/><stop offset=".46" stop-color="${air}"/><stop offset=".76" stop-color="${light}"/></linearGradient><linearGradient id="bay${i}" x2="0" y2="1"><stop stop-color="${air}"/><stop offset="1" stop-color="${mid}"/></linearGradient></defs><rect width="400" height="340" fill="url(#sky${i})"/>`;
+ function path(d,c,o=1){s+=`<path d="${d}" fill="${c}" opacity="${o}"/>`}
+ function box(x,y,w,h,c,o=1){s+=`<rect x="${x}" y="${y}" width="${w}" height="${h}" fill="${c}" opacity="${o}"/>`}
+ function circle(x,y,r,c,o=1){s+=`<circle cx="${x}" cy="${y}" r="${r}" fill="${c}" opacity="${o}"/>`}
+ function line(d,c,w=1,o=1){s+=`<path d="${d}" stroke="${c}" fill="none" stroke-width="${w}" opacity="${o}"/>`}
+ if(night) for(let j=0;j<66;j++){let x=rand()*400,y=rand()*200;if(x>204||y>158)circle(x,y,rand()*1.2+.25,'#fff',rand()*.6+.25)}
+ let sx=id===1?255:301,sy=id===1?191:154,r=night?25:34;
+ s+='<g class="orb">';circle(sx,sy,r+19,sun,.075);circle(sx,sy,r+8,sun,.12);circle(sx,sy,r,sun);s+="</g>";
+ if(!night)for(let j=0;j<4;j++){let x=rand()*460-90,y=157+rand()*44;path(`M${x} ${y}q17 -9 31 -6q18 -20 36 -3q16 -2 28 8l45 3h-170Z`,'#fff',.35)}
+ function ridge(y,amp,c){
+   let d='M-5 345V'+y;for(let x=0;x<=410;x+=10)d+='L'+x+' '+(y-amp*(.46*Math.sin(x*.024+seed%5)+.33*Math.sin(x*.054)+.33*rand()));
+   path(d+'V345Z',c)
+ }
+ function blocks(y,max,c,lit){
+   for(let x=-2;x<400;){
+     let w=6+Math.floor(rand()*14),a=9+Math.floor(rand()*max),t=y-a;
+     box(x,t,w,a,c);if(rand()>.56)box(x+3,t-5,w-5,6,c);
+     box(x+w*.68,t,w*.32,a,ink,.12);
+     if(lit)for(let j=t+4;j<y-3;j+=5)for(let k=x+2;k<x+w-2;k+=4)if(rand()>.62)box(k,j,2.5,1.55,sun,.35+rand()*.6);
+     x+=w+rand()*3;
+   }
+ }
+ function water(y){
+   box(0,y,400,340-y,'url(#bay'+i+')');
+   for(let j=0;j<118;j++){let x=rand()*420-10;box(x,y+rand()*(340-y),4+rand()*32,.5+rand(),Math.abs(x-sx)<30?sun:near,.12+rand()*.33)}
+ }
+ if(id===0){
+   ridge(209,29,fog);ridge(226,32,far);ridge(253,38,mid);
+   path('M0 256Q54 264 119 278T245 231T400 201V340H0Z',near);
+   path('M0 342V211Q41 196 88 229T203 281Q254 272 310 236T400 213V342Z',ink);
+   // 远山、城墙和两座烽火台
+   path('M-8 322Q55 301 83 256Q125 234 228 279L236 298Q120 270 91 293Q66 335 39 350H0Z',near);
+   path('M-8 324Q55 296 83 256Q128 235 225 278Q144 248 96 268Q55 316 6 341H-8Z',far);
+   path('M106 340Q158 323 222 270Q259 229 300 236L400 279V301L300 247Q268 246 234 290L197 340Z',mid);
+   path('M104 340Q152 316 213 271Q253 232 299 233L400 273V280L300 241Q256 241 224 284L141 340Z',fog);
+   for(let j=0;j<26;j++){let x=j*8+99,y=342-(x-99)*.71+Math.max(0,x-244)**2*.011;box(x,y-4,5,6,mid)}
+   function tower(x,y,k){
+     s+=`<g transform="translate(${x} ${y}) scale(${k})">`;
+     path('M-41 0L-35 -50H35L41 0Z',near);path('M-41 0L-35 -50H-12L-14 0Z',ink);
+     box(-33,-81,66,29,ink);box(-40,-55,80,6,mid);
+     for(let a=-32;a<=32;a+=13)box(a,-60,7,6,mid);
+     for(let a=-26;a<=26;a+=13)box(a,-74,5,10,sun,.88);
+     path('M-51 -93Q-30 -86 -17 -105H17Q30 -86 51 -93L37 -81H-38Z',ink);
+     line('M-22 -106Q0 -103 22 -106',ink,4);box(-1,-112,2,6,ink);
+     for(let a=-28;a<=26;a+=16)path(`M${a} -25v-10a3 3 0 0 1 6 0v10Z`,ink);
+     s+='</g>'
+   }
+   tower(86,267,.44);tower(298,251,.75);
+   path('M0 299Q48 309 102 340H0ZM400 247Q344 251 308 276T229 340H400Z',ink);
+   for(let j=0;j<52;j++){let x=295+rand()*120;circle(x,290-(x-295)*.28+rand()*8,3+rand()*9,ink)}
+ }else if(id===1){
+   ridge(224,20,fog);ridge(241,19,far);blocks(269,40,mid,night);
+   for(const [x,y,w] of [[168,200,15],[186,187,20],[212,212,13],[145,219,18]]){
+     box(x,y,w,269-y,near);box(x+3,y-3,w-6,4,near);box(x+w-5,y,5,269-y,mid);
+     for(let j=y+5;j<263;j+=5)box(x+2,j,w-8,1,sun,.44)
+   }
+   box(194,174,2,14,near);water(269);
+   path('M-5 269Q75 255 157 274L206 283L91 286L257 308L400 293V340H-5Z',near);
+   path('M-10 279Q75 272 180 320Q310 287 414 283V340H-10Z',ink);
+   function palm(x,y,k,rot){
+     s+=`<g transform="translate(${x} ${y}) rotate(${rot}) scale(${k})">`;
+     path('M-5 210Q10 97 -2 -1H2Q17 100 7 210Z',ink);
+     for(let a of [-150,-115,-80,-48,-14,28,60,94,133]){
+       s+=`<g transform="rotate(${a}) scale(${(.65+rand()*.42).toFixed(2)})">`;
+       path('M0 0Q23 -39 54 -15Q42 -20 33 -17L37 -13L26 -16L28 -11L20 -13L22 -9L13 -9L16 -5L9 -5L8 0Z',ink);s+='</g>'
+     }s+='</g>'
+   }
+   palm(79,230,.44,7);palm(24,193,.65,-7);palm(292,238,.57,-6);palm(347,171,1.05,7);palm(388,203,.8,-13)
+ }else if(id===2){
+   blocks(263,37,fog);blocks(268,57,far,night);
+   for(const [x,y,w] of [[34,188,20],[69,202,14],[105,202,26],[141,216,16],[197,197,18],[230,220,23]]){
+     box(x,y,w,270-y,mid);box(x+w-5,y,5,270-y,near);
+     for(let j=y+5;j<260;j+=5)box(x+2,j,w-8,1.5,light,.37)
+   }
+   path('M98 257V222H103V201H108V194H113V187H116L118 173L120 187H123V194H128V201H133V222H139V257Z',near);
+   for(let x=109;x<128;x+=5)box(x,203,1.5,46,light,.64);
+   blocks(275,33,near,true);water(275);
+   path('M-4 329L216 291L414 239V263L261 291L-4 346Z',ink);
+   for(let x=10;x<400;x+=10){
+     let y=x<315?190+61*Math.sin((x+7)*Math.PI/322):190+46*Math.sin((x-315)*.013);
+     line(`M${x} ${y}V${330-x*.22}`,near,1.2)
+   }
+   line('M-10 185C73 275 245 270 312 185Q338 218 420 243M-10 203Q140 326 350 180Q390 213 410 214',ink,2.5);
+   path('M295 315L302 175H316V181H341V175H355L363 315H345V221L338 207L331 221V314H325V221L318 207L311 221V315ZM295 315H363V320H295Z',ink);
+   box(298,188,61,4,ink);box(302,196,53,1,far);box(304,163,1,12,near);path('M305 162l15 3-15 4Z',near);
+   path('M0 318L400 234V243L0 328Z',near);line('M0 317L400 233',light,1.4,.8)
+ }else{
+   ridge(211,38,fog);ridge(235,51,far);ridge(254,49,mid);
+   if(id%2)blocks(261,39,near,night);water(261);
+   path('M0 260Q76 270 121 298L60 310L187 326L202 340H0ZM400 232Q341 251 311 287L350 297L256 336L242 340H400Z',ink);
+   for(let j=0;j<44;j++){let x=rand()*90+(j%2?313:0),y=301-rand()*25;path(`M${x} ${y}l9 -${20+rand()*50}l9 46Z`,ink)}
+ }
+ if(!night)for(let n=0;n<3;n++){let x=233+n*13,y=166+(n%2)*9;line(`M${x} ${y}q3 0 5 3q2 -4 6 -4`,near,1.25)}
+ el.querySelector('.art').innerHTML=s;
+}
+
+const $=id=>document.getElementById(id),pad=n=>String(n).padStart(2,'0');
+const places=`北京|Asia/Shanghai|Beijing
+洛杉矶|America/Los_Angeles|Los Angeles
+纽约|America/New_York|New York
+东京|Asia/Tokyo|Tokyo
+伦敦|Europe/London|London
+新加坡|Asia/Singapore|Singapore
+巴黎|Europe/Paris|Paris
+香港|Asia/Hong_Kong|Hong Kong
+上海|Asia/Shanghai|Shanghai
+台北|Asia/Taipei|Taipei
+首尔|Asia/Seoul|Seoul
+迪拜|Asia/Dubai|Dubai
+曼谷|Asia/Bangkok|Bangkok
+雅加达|Asia/Jakarta|Jakarta
+孟买|Asia/Kolkata|Mumbai
+新德里|Asia/Kolkata|Delhi
+加德满都|Asia/Kathmandu|Kathmandu
+吉隆坡|Asia/Kuala_Lumpur|Kuala Lumpur
+马尼拉|Asia/Manila|Manila
+悉尼|Australia/Sydney|Sydney
+墨尔本|Australia/Melbourne|Melbourne
+奥克兰|Pacific/Auckland|Auckland
+柏林|Europe/Berlin|Berlin
+法兰克福|Europe/Berlin|Frankfurt
+马德里|Europe/Madrid|Madrid
+阿姆斯特丹|Europe/Amsterdam|Amsterdam
+斯德哥尔摩|Europe/Stockholm|Stockholm
+罗马|Europe/Rome|Rome
+苏黎世|Europe/Zurich|Zurich
+莫斯科|Europe/Moscow|Moscow
+伊斯坦布尔|Europe/Istanbul|Istanbul
+开罗|Africa/Cairo|Cairo
+约翰内斯堡|Africa/Johannesburg|Johannesburg
+旧金山|America/Los_Angeles|San Francisco
+西雅图|America/Los_Angeles|Seattle
+芝加哥|America/Chicago|Chicago
+丹佛|America/Denver|Denver
+达拉斯|America/Chicago|Dallas
+华盛顿|America/New_York|Washington
+波士顿|America/New_York|Boston
+温哥华|America/Vancouver|Vancouver
+多伦多|America/Toronto|Toronto
+墨西哥城|America/Mexico_City|Mexico
+圣保罗|America/Sao_Paulo|Sao Paulo
+布宜诺斯艾利斯|America/Argentina/Buenos_Aires|Buenos Aires
+檀香山|Pacific/Honolulu|Honolulu
+协调世界时|UTC|UTC`.split('\n').map(s=>s.split('|'));
+const formatters=new Map(),minute=60000,hour=60*minute,day=24*hour;
+function local(id,t){
+ const z=places[id][1];
+ if(!formatters.has(z))formatters.set(z,new Intl.DateTimeFormat('en-CA',{timeZone:z,year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}));
+ const p={};for(let a of formatters.get(z).formatToParts(t))p[a.type]=+a.value;
+ const d=Date.UTC(p.year,p.month-1,p.day),m=p.hour*60+p.minute,week=new Date(d).getUTCDay();
+ return {date:d,m,h:p.hour,week,offset:d/minute+m-Math.floor(t/minute),label:p.month+'月'+p.day+'日 周'+'日一二三四五六'[week]}
+}
+function utc(n){return n===0?'UTC':'UTC'+(n<0?'−':'+')+Math.floor(Math.abs(n)/60)+(n%60?':'+pad(Math.abs(n)%60):'')}
+function hm(m){return pad(Math.floor(m/60))+':'+pad(m%60)}
+function fmt(m){return twelve?(Math.floor(m/60)%12||12)+':'+pad(m%60)+(m<720?' AM':' PM'):hm(m)}
+function iso(d){return new Date(d).toISOString().slice(0,10)}
+const start=Date.UTC(1970,0,1),end=Date.UTC(2099,11,31);
+let ids=[0,1,2],twelve=false,instant=null,frame='',lo,hi,timer,baseDate;
+try{
+ const pref=JSON.parse(localStorage.getItem('meridian-v1'));
+ if(pref&&Array.isArray(pref.cities)&&pref.cities.length>=2&&pref.cities.length<=6&&new Set(pref.cities).size===pref.cities.length&&pref.cities.every(id=>Number.isInteger(id)&&places[id])){ids=pref.cities;twelve=!!pref.twelve}
+}catch{}
+function flash(s){$('status').textContent=s;clearTimeout(timer);timer=setTimeout(()=>$('status').textContent='',2500)}
+function save(){try{localStorage.setItem('meridian-v1',JSON.stringify({cities:ids,twelve}))}catch{flash('本次设置仅在当前页面有效')}}
+// 在 UTC 时间线上确定当地日期边界，覆盖夏令时产生的 23、25 小时日。
+function boundary(d){
+ let a=d/minute-1560,b=d/minute+1560;
+ while(b-a>1){let m=Math.floor((a+b)/2);if(local(ids[0],m*minute).date<d)a=m;else b=m}
+ return b*minute
+}
+function chooseWall(d,m,changingDay=false){
+ if(!Number.isFinite(d)||d<start||d>end||!Number.isInteger(m)||m<0||m>=1440){flash('请选择有效日期和时间');update();return}
+ const wall=d+m*minute,t=instant??Date.now(),offsets=[t,wall-day,wall,wall+day].map(x=>local(ids[0],x).offset);
+ const found=[...new Set(offsets)].map(z=>wall-z*minute).filter(x=>{const p=local(ids[0],x);return p.date===d&&p.m===m});
+ if(!found.length){
+   if(changingDay){
+     // 跨日保留当地钟点。遇到跳时则选取目标日期内第一个可用的后续分钟。
+     const last=boundary(d+day);
+     for(let x=boundary(d);x<last;x+=minute){
+       const next=local(ids[0],x);
+       if(next.date===d&&next.m>=m){
+         instant=x;update();flash('当地跳时，已调整至 '+fmt(next.m));return
+       }
+     }
+   }
+   $('time').value=hm(local(ids[0],t).m);
+   $('calendar').value=iso(local(ids[0],t).date);
+   flash('当地已跳过这个时间，请重新选择');update();return
+ }
+ instant=found[0];if(found.length>1)flash('这一时间出现两次，可拖动切换');
+ update()
+}
+function work(p){return p.week>0&&p.week<6&&p.m>=540&&p.m<1080}
+function grid(d){
+ lo=boundary(d);hi=boundary(d+day);
+ const span=(hi-lo)/minute,axis=$('axis');
+ axis.innerHTML=ids.map((id,i)=>{
+  let hours='';
+  for(let t=lo;t<hi;t+=hour){
+    const p=local(id,t),v=p.h,l=p.m%60,bg=work(p)?'work':v>=6&&v<20?'day':v===0?'mid':'';
+    hours+=`<span class="cell ${bg}">${pad(v)}${l?'<em>:'+pad(l)+'</em>':''}</span>`
+  }
+  return `<div class="zone"><div><div class="zlabel"><b title="${places[id][0]}">${places[id][0]}</b><span id="v${i}"></span></div><small id="z${i}"></small></div><div class="track" aria-hidden="true">${hours}</div></div>`
+ }).join('')+`<div class="rail"><input type="range" id="range" aria-label="调整各地时间" min="0" max="${span-1}" step="1"><span class="pin"></span></div>`;
+ const r=$('range');r.oninput=()=>{instant=lo+Number(r.value)*minute;update()};
+ r.onkeydown=e=>{if(['ArrowLeft','ArrowRight'].includes(e.key)){e.preventDefault();instant=Math.min(hi-minute,Math.max(lo,lo+(+r.value+(e.key==='ArrowRight'?1:-1)*(e.shiftKey?60:15))*minute));update()}};
+ const matches=[];let a=null;
+ for(let t=lo;t<=hi;t+=15*minute){
+   const ok=t<hi&&ids.every(id=>work(local(id,t)));
+   if(ok&&a===null)a=t;
+   if(!ok&&a!==null){matches.push(fmt(local(ids[0],a).m)+' – '+fmt(local(ids[0],t).m));a=null}
+ }
+ $('common').textContent=matches.length?'共同工作时段  '+matches.join('、'):'当天没有重叠的工作时间';
+ $('detail').textContent='按各地周一至周五 09:00 – 18:00 计算'+(matches.length?'，结果为'+places[ids[0]][0]+'时间':'');
+ $('hint').textContent='以'+places[ids[0]][0]+'为基准 · '+(span===1440?'拖动时间轴换算':'当天共 '+span/60+' 小时');
+}
+function update(){
+ const t=instant??Date.now(),p=local(ids[0],t),live=instant===null;
+ baseDate=p.date;
+ const key=ids.join(',')+'|'+p.date+'|'+twelve;
+ if(key!==frame){grid(p.date);frame=key}
+ $('live').textContent=live?'实时':'已选时间';$('live').classList.toggle('plan',!live);
+ $('now').disabled=live;$('day').textContent=iso(p.date).replaceAll('-','.');
+ if(document.activeElement!==$('calendar'))$('calendar').value=iso(p.date);
+ if(document.activeElement!==$('time'))$('time').value=hm(p.m);
+ $('prev').disabled=p.date<=start;$('next').disabled=p.date>=end;
+ const elapsed=Math.floor((t-lo)/minute);
+ $('range').value=elapsed;
+ $('axis').style.setProperty('--point',(100*elapsed/((hi-lo)/minute))+'%');
+ $('range').setAttribute('aria-valuetext',places[ids[0]][0]+' '+p.label+' '+fmt(p.m));
+ ids.forEach((id,i)=>{
+   const c=$('city'+i),v=local(id,t),gap=(v.offset-p.offset)/60;
+   scene(c,id,v.h,i);
+   c.querySelector('.offset').textContent=utc(v.offset);
+   const primary=twelve?pad(v.h%12||12)+':'+pad(v.m%60):hm(v.m);
+   const suffix=(live?':'+pad(new Date(t).getUTCSeconds()):'')+(twelve?(v.h<12?' AM':' PM'):'');
+   c.querySelector('.clock').innerHTML=primary+'<span class="secs">'+suffix+'</span>';
+   c.querySelector('.ymd').textContent=v.label;
+   c.querySelector('.diff').textContent=!i?'基准城市':!gap?'无时差':(gap>0?'快 ':'慢 ')+Math.abs(gap)+' 小时';
+   $('v'+i).textContent=fmt(v.m);$('z'+i).textContent=v.label+(v.date===p.date?'':v.date>p.date?' · 次日':' · 前日');
+ })
+}
+const sizing=new ResizeObserver(entries=>entries.forEach(({target,contentRect:{height,width}})=>{if(width)target.style.setProperty('--orb',height*400/(width*340))}));
+function build(){
+ sizing.disconnect();
+ $('cards').innerHTML=ids.map((id,i)=>`<article class="city" id="city${i}"><svg aria-hidden="true" class="art" viewBox="0 0 400 340" preserveAspectRatio="none"></svg><div class="city-top"><h3 class="city-name ${places[id][0].length>4?'long':''}">${places[id][0]}<small class="offset"></small></h3><button class="more" aria-label="管理${places[id][0]}"><svg width="20" height="6" fill="currentColor" viewBox="0 0 20 6"><circle cx="3" cy="3" r="1.7"/><circle cx="10" cy="3" r="1.7"/><circle cx="17" cy="3" r="1.7"/></svg></button></div><div class="clock"></div><div class="date"><span class="ymd"></span><span class="diff"></span></div></article>`).join('');
+ document.querySelectorAll('.art').forEach(x=>sizing.observe(x));
+ ids.forEach((id,i)=>$('city'+i).querySelector('button').onclick=()=>manage(i));
+ $('add').disabled=ids.length>=6;
+ $('h24').setAttribute('aria-pressed',!twelve);$('h12').setAttribute('aria-pressed',twelve);
+ update()
+}
+function popup(title,body){
+ $('heading').textContent=title;$('content').innerHTML=body;
+ if(!$('modal').open)$('modal').showModal()
+}
+function done(){$('modal').close();save();build()}
+function manage(i){
+ popup(places[ids[i]][0],`<button class="option" id="first" ${i?'':'disabled'}>设为基准城市</button><button class="option" id="change">更换城市</button><button class="option remove" id="remove" ${ids.length<=2?'disabled':''}>移除城市</button>`);
+ $('first').onclick=()=>{ids.unshift(...ids.splice(i,1));done()};
+ $('change').onclick=()=>cities(i);
+ $('remove').onclick=()=>{ids.splice(i,1);done()}
+}
+function cities(index){
+ popup(index===undefined?'添加城市':'更换城市','<input id="search" type="search" autocomplete="off" placeholder="城市、时区或 UTC+8" aria-label="搜索城市或时区"><div id="list"></div>');
+ const search=$('search');
+ function show(){
+   const normalize=s=>s.toLowerCase().replace(/[_\s]+/g,' ').replace(/−/g,'-');
+   const q=normalize(search.value.trim()),list=$('list'),t=instant??Date.now();
+   const match=q.match(/^(?:utc|gmt)\s*([+-])\s*(\d{1,2})(?::?([0-5]\d))?$/);
+   const offset=match?(+match[2]*60+Number(match[3]||0))*(match[1]==='-'?-1:1):null;
+   function matches(c,i){return offset===null?normalize(c.join(' ')).includes(q):local(i,t).offset===offset}
+   list.innerHTML=places.map((c,i)=>!matches(c,i)?'':`<button class="option" data-id="${i}" ${ids.includes(i)?'disabled':''}>${c[0]}<span>${ids.includes(i)?'已添加':utc(local(i,t).offset)}</span></button>`).join('')||'<p>没有找到城市，试试英文名称。</p>';
+   list.querySelectorAll('button').forEach(b=>b.onclick=()=>{if(index===undefined)ids.push(+b.dataset.id);else ids[index]=+b.dataset.id;done()})
+ }
+ search.oninput=show;show();search.focus()
+}
+function changeDay(d){chooseWall(d,local(ids[0],instant??Date.now()).m,true)}
+$('prev').onclick=()=>changeDay(baseDate-day);
+$('next').onclick=()=>changeDay(baseDate+day);
+$('calendar').onchange=e=>{
+ const d=e.target.valueAsNumber;
+ if(d>=start&&d<=end)changeDay(d)
+};
+$('calendar').onblur=()=>{
+ const field=$('calendar');
+ if(!field.value||!field.validity.valid)flash('请选择 1970 至 2099 年的日期');
+ field.value=iso(baseDate)
+};
+$('time').onchange=e=>{const m=e.target.valueAsNumber/minute;chooseWall(baseDate,m)};
+$('time').onblur=()=>setTimeout(update,0);
+$('now').onclick=()=>{instant=null;update()};
+$('add').onclick=()=>cities();
+$('h24').onclick=()=>{twelve=false;save();build()};
+$('h12').onclick=()=>{twelve=true;save();build()};
+$('copy').onclick=async()=>{
+ const t=instant??Date.now(),msg='会议时间\n'+ids.map(id=>{let p=local(id,t);return places[id][0]+'  '+iso(p.date)+' '+fmt(p.m)+' ('+utc(p.offset)+')'}).join('\n');
+ try{await navigator.clipboard.writeText(msg);flash('已复制各城市的会议时间')}
+ catch{popup('复制会议时间','<textarea readonly aria-label="会议时间"></textarea>');const s=$('content').firstElementChild;s.value=msg;s.select()}
+};
+$('info').onclick=()=>popup('关于昼夜','<p>城市卡片右上角可以更换城市、调整基准城市或移除城市。最多同时对照六座城市。</p><p>时间轴从基准城市的午夜开始。拖动选择时间，或用左右方向键每次调整 15 分钟。图中颜色按每格起点绘制，插画按当地钟点切换，不代表实际日出日落。</p><p>时区和夏令时来自设备内置的时区数据。工作时间不计法定节假日。城市与时制偏好仅保存在当前浏览器。</p>');
+$('close').onclick=()=>$('modal').close();
+$('modal').onclick=e=>{if(e.target===$('modal')){const b=e.target.getBoundingClientRect();if(e.clientX<b.left||e.clientX>b.right||e.clientY<b.top||e.clientY>b.bottom)e.target.close()}};
+build();setInterval(()=>{if(instant===null&&!document.hidden)update()},1000);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)update()});
+</script></body></html>

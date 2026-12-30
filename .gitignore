@@ -1,0 +1,19 @@
+# Local build output and installation data
+__pycache__/
+*.py[cod]
+/manager/dist/
+/manager/private/
+config_xray.sh
+vps-install.json
+settings.json
+*.key
+*.pem
+*.p12
+*.pfx
+id_*
+.env*
+*.env
+*.log
+*.bak
+*.tar*
+*.zip

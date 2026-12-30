@@ -1,0 +1,9 @@
+WorkingDirectory=$AGH_WORK
+ExecStart=$AGH_BIN -s run -c $AGH_CONF -w $AGH_WORK$flag
+Restart=always
+RestartSec=10
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

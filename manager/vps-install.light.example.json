@@ -1,0 +1,9 @@
+{
+  "mode": "light",
+  "server_ip": "203.0.113.10",
+  "reality_target": "authorized.example.org",
+  "reality_targets": ["other.example.org"],
+  "vision_port": 0,
+  "reality_port": 6666,
+  "adguard_home": false
+}

@@ -1,0 +1,6 @@
+[Unit]
+Description=AdGuard Home
+After=syslog.target network-online.target
+ConditionFileIsExecutable=$AGH_BIN
+
+[Service]

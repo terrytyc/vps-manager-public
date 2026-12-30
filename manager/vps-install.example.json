@@ -1,0 +1,14 @@
+{
+  "domain": "panel.example.com",
+  "id": "",
+  "short_id": "",
+  "private_key": "",
+  "vision_port": 7777,
+  "reality_port": 6666,
+  "tls_port": 5555,
+  "reality_path": "/reality-xhttp",
+  "tls_path": "/tls-xhttp/",
+  "domain_strategy": "ForceIPv4",
+  "agh_password_hash": "",
+  "bark_token": ""
+}
