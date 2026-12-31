@@ -3,6 +3,7 @@ install_flow() {
     begin_edit
     if [[ -f $STATE_DIR/settings.json ]] && ! command -v jq >/dev/null; then install_preview_jq; fi
     load_config preflight
+    if initial_pending; then stack_wizard; return; fi
     install_plan "${1:-custom}"
 }
 

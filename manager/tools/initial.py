@@ -9,6 +9,7 @@ FIELDS = ('domain', 'id', 'short_id', 'private_key', 'vision_port', 'reality_por
           'tls_port', 'reality_path', 'tls_path', 'domain_strategy', 'agh_password_hash', 'bark_token',
           'mode', 'server_ip', 'reality_target', 'adguard_home', 'bark_enabled')
 SECTIONS = ('adguard_dns', 'xray_dns', 'security', 'maintenance', 'tuning')
+PORT_HISTORY = ('last_vision_port', 'last_reality_port', 'last_tls_port')
 MAX_BYTES = 256 * 1024
 
 
@@ -24,13 +25,14 @@ def read(path):
     with os.fdopen(fd, encoding='utf-8') as handle:
         st = os.fstat(fd)
         if not (stat.S_ISREG(st.st_mode) and st.st_uid == os.geteuid() and st.st_nlink == 1
-                and stat.S_IMODE(st.st_mode) == 0o600 and 0 < st.st_size <= MAX_BYTES):
+                and stat.S_IMODE(st.st_mode) in (0o400, 0o600) and 0 < st.st_size <= MAX_BYTES):
             raise ValueError
         text = handle.read(MAX_BYTES + 1)
         if len(text) > MAX_BYTES:
             raise ValueError
         data = json.loads(text, object_pairs_hook=unique)
-    if not isinstance(data, dict) or data.keys() - set(FIELDS) - set(SECTIONS) - {'reality_targets'}:
+    if not isinstance(data, dict) or data.keys() - set(FIELDS + SECTIONS + PORT_HISTORY) - {
+            'reality_targets', 'tls_was_disabled'}:
         raise ValueError
     for key, value in data.items():
         if key == 'reality_targets':
@@ -43,11 +45,12 @@ def read(path):
         elif key in SECTIONS:
             if not isinstance(value, dict):
                 raise ValueError
-        elif key in ('adguard_home', 'bark_enabled'):
+        elif key in ('adguard_home', 'bark_enabled', 'tls_was_disabled'):
             if type(value) is not bool:
                 raise ValueError
         elif key.endswith('_port'):
-            if type(value) is not int or not 0 <= value <= 65535:
+            minimum = 1 if key in PORT_HISTORY else 0
+            if type(value) is not int or not minimum <= value <= 65535:
                 raise ValueError
         elif not isinstance(value, str) or len(value) > 1024 or not value.isprintable():
             raise ValueError
@@ -59,6 +62,8 @@ def read(path):
           any(k in data for k in ('adguard_home', 'server_ip', 'reality_target'))):
         raise ValueError
     if data.get('bark_enabled') and not data.get('bark_token'):
+        raise ValueError
+    if data.get('tls_was_disabled') and (data.get('mode') != 'light' or 'last_tls_port' not in data):
         raise ValueError
     for field, pattern in (
         ('bark_token', r'[A-Za-z0-9_-]{8,128}'),
@@ -102,6 +107,9 @@ def main(action, path):
                 print(data.get(field, ''))
         for key in SECTIONS:
             print(section(data, key))
+        for key in PORT_HISTORY:
+            print(data.get(key, ''))
+        print(int(data.get('tls_was_disabled', False)))
         print('end')
     elif action == 'agh_install':
         print(data.get('agh_password_hash', ''))
@@ -121,4 +129,4 @@ def main(action, path):
 try:
     main(*sys.argv[1:])
 except (ValueError, OSError, RecursionError):
-    sys.exit('无法读取初装文件。请核对 JSON 字段、文件属主和 0600 权限，不能使用链接。')
+    sys.exit('无法读取初装文件。请核对 JSON 字段、文件属主和 0400 或 0600 权限，不能使用链接。')

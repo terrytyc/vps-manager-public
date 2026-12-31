@@ -23,7 +23,10 @@ def schedule(data):
 
 
 def tuning(data):
-    if not isinstance(data, dict) or data.keys() - {'queue_depth', 'tcp_max_mib'}:
+    if not isinstance(data, dict) or data.keys() - {'base', 'queue_depth', 'tcp_max_mib'}:
+        raise ValueError
+    base = data.get('base', 'queue_depth' in data)
+    if type(base) is not bool or ('queue_depth' in data and not base):
         raise ValueError
     if 'queue_depth' in data:
         depth = data['queue_depth']
@@ -33,7 +36,7 @@ def tuning(data):
         cap = data['tcp_max_mib']
         if type(cap) is not int or not 1 <= cap <= 2047:
             raise ValueError
-    return data.get('queue_depth', 0), data.get('tcp_max_mib', 0)
+    return data.get('queue_depth', 0), data.get('tcp_max_mib', 0), int(base)
 
 
 def parameters(lines):
@@ -73,7 +76,11 @@ def export_tuning(directory, template):
                 depths.add(int(value))
             elif template.get(name) != value:
                 raise ValueError
-        result['queue_depth'], = depths
+        if depths:
+            result['queue_depth'], = depths
+        else:
+            # The host may already provide higher queues, or a backup may only supply BBR/fq.
+            result['base'] = True
     buffers = managed(os.path.join(directory, '99-zz-xray-buffer.conf'))
     if buffers:
         if buffers.keys() != {'net.ipv4.tcp_rmem', 'net.ipv4.tcp_wmem'}:

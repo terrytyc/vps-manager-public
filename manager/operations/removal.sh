@@ -436,7 +436,7 @@ uninstall_components() {
         rmdir -- "$CONF"
     fi
     if (( remove[geo] )); then rm -f -- "$SHARE"/{geoip.dat,geosite.dat,geo_ver.txt}; fi
-    if (( remove[state] && !light )); then rm -f -- "$STATE_DIR/settings.json"; fi
+    if (( remove[state] && !light )); then rm -f -- "$STATE_DIR/settings.json" "$STATE_DIR/initial.pending.json"; fi
     if ((change_site)) || [[ -z $bark ]]; then
         if ((change_site)); then
             if [[ -n $candidate ]]; then xm_install "$candidate" "$SITE" 0644; else rm -f -- "$SITE"; fi
@@ -478,7 +478,7 @@ uninstall_components() {
         if ((!all && remove[core] && !ufw_cleanup_skipped)); then config_apply_removed_step existing; fi
     fi
     # 防火墙同步仍需区分轻量模式，避免按无关站点推断受管入口。
-    if (( remove[state] && light )); then rm -f -- "$STATE_DIR/settings.json"; fi
+    if (( remove[state] && light )); then rm -f -- "$STATE_DIR/settings.json" "$STATE_DIR/initial.pending.json"; fi
     if ((all)); then
         # 仅完整卸载成功才清空计划设置。分项卸载保留已关闭项目。
         rm -f -- "$STATE_DIR/daily.json" "$STATE_DIR/xray.removed"

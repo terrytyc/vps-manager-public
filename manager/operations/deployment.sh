@@ -86,7 +86,7 @@ finish_redeployment() {
 }
 stack_apply() {
     local how=$1 STAGE='' DAILY_DEFER=1 NEW_NGINX=0 FORCE_SERVICES=0 DEFER_FIREWALL=1
-    local upgrading=0
+    local upgrading=0 INITIAL_PLAN='' INITIAL_CHOICES=''
     # 模式切换已读取并核对旧参数，不能用磁盘上的旧模式覆盖即将发布的草稿。
     if [[ $how == upgrade ]]; then
         light_installed && ! is_light || die '部署模式已变化'
@@ -98,11 +98,19 @@ stack_apply() {
             if ! command -v jq >/dev/null; then install_preview_jq; fi
             load_config
         elif [[ $how == deploy ]]; then load_config; fi
+        if [[ $how == deploy ]]; then
+            initial_resume
+            [[ $INITIAL_PLAN != selected ]] || die '上次为自选安装，请用菜单 1 → 1 → 3 复核并继续。'
+        fi
         if is_light; then
             light_apply "$how" "${2:-apps-only}"
             return
         fi
     elif [[ $how == adopt ]] && light_installed; then die '轻量模式请使用菜单 1 → 1 → 4 升级'; fi
+    if [[ $how == deploy ]]; then
+        profile_security_preflight || return 1
+        if [[ -n ${INITIAL_AGH_DNS:-} && ! -e $AGH_CONF ]]; then profile_dns_validate || return 1; fi
+    fi
     if [[ $how != selected ]]; then stack_flags 1 1 preflight; fi
     if [[ $how == restore ]]; then
         # 整机恢复使用自己的进度与重试记录，不能清掉另一次配置操作留下的记录。
@@ -171,6 +179,7 @@ stack_apply() {
     if [[ $how == selected && ${2:-0} != 1 ]]; then CONFIG_FIREWALL=existing; fi
     if [[ $restore_mode != apps-only && ( $how != selected || ${2:-0} == 1 ) ]]; then firewall_sync full initial; fi
     # 组建整机期间，首次和最终校验之间不重复修改防火墙。
+    if [[ $how == deploy ]]; then initial_checkpoint full; fi
     commit_config 1
     ensure_log_links
     log "3/$steps  校验证书、续期记录和交付路径"
@@ -198,12 +207,12 @@ stack_apply() {
     if [[ $restore_mode == deploy ]]; then
         guard_setup
         log '5/5  核对网络调优和监听'
-        tuning_prompt auto
+        tuning_deploy
     else
         log '5/5  核对服务监听'
     fi
     health || die '整机应用部署后服务自检失败'
-    if [[ $how == deploy ]]; then finish_redeployment; fi
+    if [[ $how == deploy ]]; then finish_redeployment; initial_complete; fi
     log '整机应用部署完成。通过菜单 5 → 1 查看服务诊断。'
 }
 stack_redeploy() { stack_apply restore "${1:-apps-only}"; }
@@ -217,7 +226,7 @@ stack_deploy() (
     stack_apply "${1:-deploy}"
 )
 stack_wizard() {
-    local config_policy=保留现有配置 has_saved=0
+    local config_policy=保留现有配置 has_saved=0 INITIAL_PLAN='' INITIAL_CHOICES=''
     begin_edit
     if [[ -s $STATE_DIR/settings.json ]]; then
         if ! command -v jq >/dev/null; then install_preview_jq; fi
@@ -230,22 +239,28 @@ stack_wizard() {
         if ((!INITIAL_READY)); then return 0; fi
     fi
     load_config
+    if initial_pending; then
+        initial_resume
+        if [[ $INITIAL_PLAN == selected ]]; then install_plan components; return; fi
+        config_policy=继续上次初装
+    fi
     if is_light; then light_plan quick; return; fi
     check_domain_change
     validate_settings fields
     STAGE='' install_candidate_check preview 1
     ui_page '一键部署 > 确认范围'
     ui_row '参数' "$config_policy" "$DOMAIN"
-    if ((!has_saved)); then
+    if ((!has_saved || INITIAL_READY)); then
         ui_row 独立端口 "$(ui_ports)"
         ui_row 请求路径 "$REAL_PATH" "$TLS_PATH"
         initial_summary 1 1
     fi
     ui_row '代理与网站' 'Xray、Geo、Nginx、ACME 按需签发'
-    initial_security_summary
+    initial_security_summary || return 1
     if [[ -n ${INITIAL_TUNING:-} ]]; then
         ui_row '附加应用' 'AdGuard Home、Bark、UFW'
         profile_tuning_row || return 1
+    elif ((has_saved && !INITIAL_READY)); then ui_row '附加应用' 'AdGuard Home、Bark、UFW，保留现有网络调优'
     else ui_row '附加应用' 'AdGuard Home、Bark、UFW 与网络调优'; fi
     if stack_plan_exists verify; then ui_row '每日维护' '保留现有时间和开关'
     elif [[ -n ${INITIAL_MAINTENANCE:-} ]]; then profile_schedule_row || return 1

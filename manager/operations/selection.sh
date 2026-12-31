@@ -34,12 +34,16 @@ install_apply_plan() (
     lock_edit
     if config_apply_pending && ((!setup)); then config_apply_hint; return 1; fi
     [[ $(install_read_components) == "$observed" ]] || die '已安装组件发生变化，未提交'
-    local update_agh=$((add[4] || drop[4])) update_bark=$((add[5] || drop[5]))
+    local update_agh=$((add[4] || drop[4])) update_bark=$((add[5] || drop[5] || ${resume_bark:-0}))
     if ((any_add || any_remove || setup)); then stack_flags "$update_agh" "$update_bark" preflight; fi
     if ((add[5])); then install_bark_ready || return 1; fi
     if ((with_jobs)); then
-        if stack_plan_exists verify; then die '已有其他操作建立计划，请重新预览'; fi
+        if stack_plan_exists verify; then
+            ((has_jobs)) || die '已有其他操作建立计划，请重新预览'
+        elif ((has_jobs)); then die '原有维护计划已被移除，请重新预览'; fi
     else stack_plan_exists || :; fi
+    if ((setup && with_fw && with_jobs)); then profile_security_preflight || return 1; fi
+    if ((add[4])) && [[ -n ${INITIAL_AGH_DNS:-} && ! -e $AGH_CONF ]]; then profile_dns_validate || return 1; fi
     if ((has_saved || plan_want[1])); then check_domain_change; fi
     # 有完整预览时，在任何备份、覆盖安装或系统变更前核对同一份计划。
     # commit_config 发布前还会复核一次，覆盖安装期间新增的启停动作也不能静默执行。
@@ -54,7 +58,7 @@ install_apply_plan() (
     if ((setup || change || include_site || remove_site || drop[2] || replace[2])); then cb_parts+=(nginx); fi
     if ((new_acme || drop[3] || replace[3])); then cb_parts+=(acme); fi
     if ((add[4] || drop[4] || replace[4])); then cb_parts+=(agh); fi
-    if ((add[5] || drop[5] || replace[5])); then cb_parts+=(bark); fi
+    if ((add[5] || drop[5] || replace[5] || ${resume_bark:-0})); then cb_parts+=(bark); fi
     if ((any_add || any_remove || setup || change || include_site || with_jobs || with_fw || with_tuning)); then cb_parts+=(system); fi
     if ((setup || any_add || any_remove || any_replace)); then
         cb_before_setup "${cb_parts[@]}" || die '安装变更前备份失败，未提交'
@@ -92,6 +96,9 @@ install_apply_plan() (
         prepare_web
         xray_check "$XRAY" "$STAGE/config"
         trap 'if (( $? != 0 )); then config_apply_hint; fi' EXIT
+        if ((setup && !has_saved)); then
+            initial_checkpoint selected
+        fi
         commit_config "$setup"
         if ((setup)); then
             ensure_log_links
@@ -106,7 +113,8 @@ install_apply_plan() (
     fi
     if ((add[4] || add[5])); then cert_ready || die '附加应用需要有效证书'; fi
     if ((add[4])); then agh_install; fi
-    if ((add[5])); then bark_install; fi
+    if ((add[5])); then bark_install
+    elif ((${resume_bark:-0})); then bark_repair; fi
     if ((!has_saved && setup)); then
         # 未选择受管 Bark 时也不要在以后补装时悄悄启用机器上旧文件中的令牌。
         if (( !plan_want[5] )) || [[ $ownership == external ]]; then INSTALL_BARK_TOKEN=''; fi
@@ -116,7 +124,7 @@ install_apply_plan() (
     if ((any_add || any_remove || setup)); then
         stack_flags "$update_agh" "$update_bark"
     fi
-    if ((with_jobs)); then install_new_schedule
+    if ((with_jobs && !has_jobs)); then install_new_schedule
     elif ((setup && !has_jobs)); then daily_init_disabled; fi
     if ((with_fw)); then firewall_sync full
     elif ((any_add || any_remove || setup || change || include_site)); then
@@ -130,6 +138,6 @@ install_apply_plan() (
     fi
     if ((with_tuning)); then tuning_prompt auto; fi
     if ((setup && with_fw && with_jobs)); then guard_setup; fi
-    if ((setup)); then finish_redeployment; fi
+    if ((setup)); then finish_redeployment; initial_complete; fi
     ui_row '结果' '所选变更已完成'
 )

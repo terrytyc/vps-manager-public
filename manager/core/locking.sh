@@ -1,7 +1,7 @@
 # 用户输入期间不占管理锁。提交前检查编辑期间配置是否变化。
 config_revision() (
     local f
-    local -a paths=("$STATE_DIR/settings.json" "$UNIT" "$ROTATE" "${ROTATE%/*}/xray_manager_jobs" "$CONF"/*.json "$CONF/pubkey.txt")
+    local -a paths=("$STATE_DIR/settings.json" "$STATE_DIR/initial.pending.json" "$UNIT" "$ROTATE" "${ROTATE%/*}/xray_manager_jobs" "$CONF"/*.json "$CONF/pubkey.txt")
     if [[ ${EDIT_LIGHT:-0} != 1 ]]; then
         # 同样缺少反代文件时，主动移除标记决定是否允许修复。
         paths+=("$SITE" "$BARK_SITE" "$STATE_DIR/bark-site.removed" "$NG_MAIN" "${UNIT%/*}/nginx.service.d/override.conf" "${ROTATE%/*}/nginx")

@@ -3,13 +3,13 @@
 # 菜单和整机操作已在外层安排备份，调用引擎时不重复进入命令行提交逻辑。
 guard_call() ( guard_dispatch "$@" </dev/null )
 # 单独执行 --guard 时可能没有安装 jq。停用、卸载和只读命令不依赖固定入口。
-guard_policy_installed() {
+guard_policy_matches() {
     [[ -f $1 && ! -L $1 ]] || return 1
     python3 -I -B -c 'import json, sys
 try:
-    sys.exit(0 if json.load(sys.stdin)["installed"] is True else 1)
+    sys.exit(0 if json.load(sys.stdin)["installed"] is (sys.argv[1] == "true") else 1)
 except (ValueError, KeyError, TypeError):
-    sys.exit(1)' <"$1"
+    sys.exit(1)' "$2" <"$1"
 }
 guard_dispatch() {
     local op='' phase=commit
@@ -17,7 +17,7 @@ guard_dispatch() {
     elif (($#==2)) && [[ $1 == preview ]]; then op=$2; phase=preview; fi
     case $op in
         install|observe|enable) need python3; stack_pin_script "$phase" || return 1 ;;
-        sync) if guard_policy_installed "$STATE_DIR/security.json"; then
+        sync) if guard_policy_matches "$STATE_DIR/security.json" true; then
                   stack_pin_script "$phase" || return 1
               fi ;;
     esac
@@ -85,13 +85,26 @@ guard_present() {
        -e /etc/systemd/system/vps-guard.service || -L /etc/systemd/system/vps-guard.service ]]
 }
 
-# 预览和提交共用防护后端的字段校验。白名单等私有数据不进入命令参数。
+# 整机卸载也会把防护标为未安装。仅此时允许用本次初装策略重新部署。
+# 单独关闭、卸载或后来重新启用的防护一律保留。
+guard_keep_policy() {
+    guard_present || return 1
+    [[ -f $STATE_DIR/uninstalled.json && ! -L $STATE_DIR/uninstalled.json ]] || return 0
+    ! guard_policy_matches "$STATE_DIR/security.json" false
+}
+
+# 读取草稿只核对字段。选定组件后才检查当前机器实际需要的日志。
 profile_security_label() {
     if [[ -z ${INITIAL_SECURITY:-} ]]; then printf '%s\n' '仅观察'; return 0; fi
     vps_engine guard-profile label <<<"$INITIAL_SECURITY"
 }
 profile_security_validate() {
     profile_security_label >/dev/null
+}
+profile_security_preflight() {
+    [[ ${INITIAL_READY:-0} == 1 && -n ${INITIAL_SECURITY:-} ]] || return 0
+    if guard_keep_policy; then return 0; fi
+    vps_engine guard-profile preflight "${MODE:-full}" <<<"$INITIAL_SECURITY"
 }
 profile_security_json() {
     local file=$STATE_DIR/security.json
@@ -105,20 +118,14 @@ profile_security_json() {
 
 # 由整机安装、恢复、卸载流程调用。调用方负责备份及持有管理锁。
 guard_setup() {
-    local label from_profile=0
-    if [[ ${INITIAL_READY:-0} == 1 && -n ${INITIAL_SECURITY:-} ]]; then from_profile=1; fi
-    if guard_present; then
+    local label
+    if guard_keep_policy; then
         [[ -f $STATE_DIR/security.json && ! -L $STATE_DIR/security.json ]] ||
             { log '已有防护服务但缺少有效策略，未接管。'; return 1; }
-        # 现有部署主动关闭或不安装防护时，重复部署不重新开启。
-        # 完整卸载后保留的旧策略仍按原约定首次仅监控。
-        # 从备份恢复直接调用 guard_restore，不受全新部署默认值影响。
-        if ((from_profile)) || [[ -f $STATE_DIR/settings.json && ! -e $STATE_DIR/uninstalled.json ]] ||
-            ! jq -e '.installed==false' "$STATE_DIR/security.json" >/dev/null; then
-            guard_restore
-            return
-        fi
-    elif ((from_profile)); then
+        guard_restore
+        return
+    fi
+    if [[ ${INITIAL_READY:-0} == 1 && -n ${INITIAL_SECURITY:-} ]]; then
         label=$(profile_security_label) || return 1
         log "按初装配置设置安全防护，$label。"
         if [[ $label != 未安装 ]]; then stack_pin_script || return 1; fi
@@ -131,7 +138,7 @@ guard_setup() {
 guard_validate() {
     [[ -e $1 || -L $1 ]] || return 0
     [[ -f $1 && ! -L $1 ]] && guard_call validate "$1" || return 1
-    if guard_policy_installed "$1"; then stack_pin_script preview; fi
+    if guard_policy_matches "$1" true; then stack_pin_script preview; fi
 }
 guard_restore() {
     [[ -e $STATE_DIR/security.json || -L $STATE_DIR/security.json ]] || return 0

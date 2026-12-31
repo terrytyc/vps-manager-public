@@ -104,6 +104,7 @@ config_apply_status() {
 }
 config_apply_hint() {
     if config_apply_pending; then log "$(config_apply_status)"; fi
+    if initial_pending; then log "初装未完成，请回到安装向导继续。"; fi
 }
 # 只承认新的受管 Xray 进程加载当前磁盘配置、接手对应监听后的重启。
 config_xray_loaded() (

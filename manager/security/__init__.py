@@ -233,8 +233,13 @@ def unit_in_sync(cfg, state, unit):
 
 
 def require_new_guard():
-    require(not host.unit_managed() and not host.safe_file(host.CONFIG) and
-            not host.safe_file(host.STATE), "已有安全防护文件，请核对现有策略")
+    require(not host.unit_managed() and not host.safe_file(host.STATE),
+            "已有安全防护文件，请核对现有策略")
+    # Only a full uninstall leaves both a retained-data record and an inactive policy.
+    # Recheck under the guard lock before replacing it.
+    if host.safe_file(host.CONFIG):
+        require(host.safe_file(host.CONFIG.with_name("uninstalled.json")) and
+                not host.load_config()["installed"], "已有安全防护策略，未覆盖")
 
 
 def change(args, preview, *, initial=None):
@@ -330,14 +335,17 @@ def profile(argv):
             profile_config(data)
             print(json.dumps(data, separators=(",", ":")))
             return 0
-        require(argv in (["label"], ["setup"]))
+        require(argv in (["label"], ["preflight", "full"], ["preflight", "light"], ["setup"]))
         cfg = profile_config(json.load(sys.stdin, object_pairs_hook=unique))
-        check_logs(cfg, restoring=argv == ["label"])
         if argv == ["label"]:
             labels = {"off": "关闭", "observe": "仅观察", "enforce": "主动拦截"}
             print(labels[cfg["mode"]] if cfg["installed"] else "未安装")
+        elif argv[0] == "preflight":
+            # Only a full installation can create Nginx's default access log.
+            check_logs(cfg, restoring=argv[1] == "full")
         else:
             require(os.geteuid() == 0)
+            check_logs(cfg)
             # The normal DNS warning names the affected allowlist entry.
             # guard_health reports a redacted warning after the service starts.
             with redirect_stderr(io.StringIO()):

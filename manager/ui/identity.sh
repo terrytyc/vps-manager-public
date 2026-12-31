@@ -66,11 +66,12 @@ initial_manual() {
     fi
 }
 initial_security_mode() {
-    if guard_present; then printf '保留现有策略'
+    if guard_keep_policy; then printf '保留现有策略'
     else profile_security_label; fi
 }
 initial_security_summary() {
     local label
+    profile_security_preflight || return 1
     label=$(initial_security_mode) || return 1
     ui_row '安全防护' "$label"
     if [[ $label == 主动拦截 ]]; then ui_warn '将启用拦截。请确认新机管理地址和白名单适用。'; fi

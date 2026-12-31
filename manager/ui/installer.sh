@@ -334,7 +334,7 @@ install_options_ui() {
 }
 
 install_plan() {
-    local entrance=$1 config_policy=未选择 has_saved=0 has_jobs=0 with_jobs=0 with_tuning=0 with_fw=0
+    local entrance=$1 config_policy=未选择 resume_bark=0 has_saved=0 has_jobs=0 with_jobs=0 with_tuning=0 with_fw=0
     local i op mark planned have disposition ownership observed status finished=0 retained_policy='' retained_apps=0 UI_FOCUS=''
     local -a UI_ITEMS=([0]=取消并返回 [9]=预览并确认)
     local -a programs=('' Xray Nginx acme.sh 'AdGuard Home' Bark) available=() plan_want=() replace=(0 0 0 0 0 0)
@@ -364,6 +364,21 @@ install_plan() {
     read -r _ 'available[1]' 'available[2]' 'available[3]' 'available[4]' 'available[5]' ownership _ <<<"$observed"
     if stack_plan_exists; then has_jobs=1; fi
     for i in {1..5}; do plan_want[i]=${available[i]}; done
+    if [[ ${INITIAL_PLAN:-} == selected ]]; then
+        # 程序已下载不代表配置、服务也已就绪。只复核上次明确新增的组件，不推断卸载项。
+        local want_acme resume_agh
+        read -r want_acme resume_agh resume_bark with_fw with_jobs with_tuning <<<"$INITIAL_CHOICES"
+        plan_want[1]=1 plan_want[2]=1
+        if ((want_acme)); then plan_want[3]=1; fi
+        if ((resume_agh)); then plan_want[4]=1 available[4]=0; fi
+        if ((resume_bark)); then
+            [[ $ownership != external ]] || die 'Bark 未完成安装或归属不明，请核对程序和服务后续装。'
+            plan_want[5]=1
+        fi
+        config_policy=继续上次初装 has_saved=0
+        install_review
+        return
+    fi
     if [[ -n $retained_policy && $entrance == components ]]; then
         config_policy=$retained_policy
     elif ((!has_saved)); then
@@ -446,6 +461,10 @@ install_review() {
         ui_feedback '请先在 7 选择初装配置来源。'; return 0
     fi
     if ((plan_want[1] && !plan_want[2])); then ui_feedback '共享 443 入口依赖 Nginx，请保留 Nginx。'; return 0; fi
+    # 读取初装文件后仍可编辑域名。按最终域名复核新建面板的上游，避免指向自身。
+    if ((add[4])) && [[ -n ${INITIAL_AGH_DNS:-} && ! -e $AGH_CONF ]]; then
+        profile_dns_validate || { ui_pause; return 0; }
+    fi
     # 显式安装 Bark 包含反代。保留已有后端时，仅随 Xray 修复意外丢失的反代。
     if ((plan_want[5])); then
         if [[ -e $BARK_SITE || -L $BARK_SITE ]]; then bark_proxy=1
@@ -465,6 +484,7 @@ install_review() {
     if ((add[5] || drop[5] || replace[5])) && [[ $ownership == external ]]; then
         ui_feedback 'Bark 程序或服务不受脚本管理，请先核对归属。'; return 0
     fi
+    if ((${resume_bark:-0} && !add[5])); then ui_row Bark '复核上次安装的服务和反向代理'; fi
     if ((add[5])); then
         install_bark_ready || { ui_pause; return 0; }
         ui_row 'Bark 后端' 'systemd 服务  127.0.0.1:8111  保留已有注册数据'
@@ -531,7 +551,7 @@ install_review() {
         if [[ -n ${INITIAL_TUNING:-} ]]; then profile_tuning_row || { ui_pause; return 0; }
         else ui_row 网络调优 '按资源应用 BBR 和 TCP 建议值'; fi
     fi
-    if ((with_jobs)); then
+    if ((with_jobs && !has_jobs)); then
         if [[ -n ${INITIAL_MAINTENANCE:-} ]]; then profile_schedule_row selected || { ui_pause; return 0; }
         else ui_row 新建维护计划 '北京时间 03:15，系统更新后按需重启'; fi
     elif ((has_jobs && any_add)); then ui_row 每日维护 '保留已有开关，补装后请在 5 → 3 核对对应项目'
@@ -540,7 +560,7 @@ install_review() {
     if ((!setup && !change && !new_acme && !any_add && !any_remove && !any_replace && !with_fw && !with_tuning && !with_jobs && !include_site)); then
         ui_feedback '没有需要应用的变更'; return 0
     fi
-    if ((setup && with_fw && with_jobs)); then initial_security_summary
+    if ((setup && with_fw && with_jobs)); then initial_security_summary || { ui_pause; return 0; }
     elif [[ -n ${INITIAL_SECURITY:-} ]]; then ui_row 安全防护 '当前组件选择不应用防护配置'; fi
     if ((plan_want[1] && !plan_want[4])); then
         if ((setup || change)); then dns_agh_preflight planned || { ui_pause; return 0; }

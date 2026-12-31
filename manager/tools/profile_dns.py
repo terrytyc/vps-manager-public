@@ -16,7 +16,7 @@ def token(value):
 
 
 def check_adguard(values, mode):
-    check(isinstance(values, dict) and values and not values.keys() - set(AGH_KEYS))
+    check(isinstance(values, dict) and values.keys() <= set(AGH_KEYS))
     dns = {'port': 53335}
     with os.fdopen(4, encoding='utf-8') as stream:
         site_name = stream.read().rstrip('\n')
@@ -24,7 +24,9 @@ def check_adguard(values, mode):
     for key, items in values.items():
         check(isinstance(items, list) and (items or key == 'fallback_dns'))
         for item in items:
-            check(dns_addr(item, key == 'bootstrap_dns') and not dns_self_reference(item, dns, tls))
+            check(dns_addr(item, key == 'bootstrap_dns'))
+            if dns_self_reference(item, dns, tls):
+                sys.exit('adguard_dns 不能指向 AdGuard Home 自身，请核对站点域名和 DNS 地址。')
         check(len(items) == len(set(items)))
 
 
@@ -39,19 +41,6 @@ def render_adguard(values):
                                   lambda _: field + body, template, flags=re.MULTILINE)
         check(count == 1)
     sys.stdout.write(template)
-
-
-def xray_address(address):
-    if address == 'localhost':
-        return True
-    if not token(address):
-        return False
-    if '://' not in address:
-        ip = ipaddress.ip_address(address)
-        return not (ip.is_unspecified or ip.is_multicast)
-    scheme, rest = address.split('://', 1)
-    scheme = scheme.removesuffix('+local')
-    return scheme in ('tcp', 'udp', 'https', 'h3', 'quic', 'tls') and dns_addr(scheme + '://' + rest)
 
 
 def check_xray(data):
@@ -84,7 +73,7 @@ def check_xray(data):
         if isinstance(item, str):
             item = {'address': item}
         check(isinstance(item, dict) and item.keys() <= server_flags | common | lists | {'address', 'port', 'timeoutMs'})
-        check(xray_address(item['address']))
+        check(dns_addr(item['address'], xray=True))
         options(item, server_flags)
         if 'port' in item:
             check(type(item['port']) is int and 1 <= item['port'] <= 65535)

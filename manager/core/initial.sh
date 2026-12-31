@@ -40,7 +40,7 @@ initial_read() {
     local i
     local -a values
     mapfile -t values < <(initial_data load "$1")
-    [[ ${#values[@]} == 23 && ${values[22]} == end ]] || return 1
+    [[ ${#values[@]} == 27 && ${values[26]} == end ]] || return 1
     if [[ -n ${2:-} && ${values[12]:-full} != "$2" ]]; then
         log '初装文件与所选部署模式不同，请返回重新选择。'
         return 1
@@ -55,6 +55,7 @@ initial_read() {
     for i in "${!INITIAL_SECTIONS[@]}"; do
         printf -v "${INITIAL_SECTIONS[i]}" '%s' "${values[17+i]}"
     done
+    LAST_P_VIS=${values[22]} LAST_P_REAL=${values[23]} LAST_P_TLS=${values[24]} TLS_WAS_DISABLED=${values[25]}
     if is_light; then
         SERVER_IP=${values[13]} DOMAIN=${values[14]} LIGHT_AGH=${values[15]}
         DNS_JSON=$(light_dns "$LIGHT_AGH")

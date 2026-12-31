@@ -82,7 +82,7 @@ light_edit_endpoint() {
 }
 light_plan() {
     local entrance=$1 UI_FOCUS='' op observed has_jobs=0 configured_agh=0
-    local light_fw=1 light_tune=1 light_guard=1 light_jobs=1
+    local light_fw=1 light_tune=1 light_guard=1 light_jobs=1 replayed=0
     local -a UI_ITEMS=([0]=返回上一级 [1]='[✓] Xray（必选）' [2]='[✓] Geo 规则库（必选）'
                        [8]='编辑安装参数' [9]='预览并确认安装')
     observed=$(install_read_components)
@@ -96,7 +96,11 @@ light_plan() {
         light_editor
         if [[ $config_policy != 自定义参数 ]]; then return 0; fi
     fi
-    while :; do
+    if [[ ${INITIAL_PLAN:-} == light ]]; then
+        read -r light_fw light_jobs light_guard light_tune <<<"$INITIAL_CHOICES"
+        if ((has_jobs)); then light_jobs=0; fi
+    fi
+    while ((!replayed)); do
         UI_ITEMS[3]="$(ui_mark "$light_fw") 启用并同步 UFW"
         UI_ITEMS[4]="$(ui_mark "$light_tune") BBR 与网络调优"
         if [[ -n ${INITIAL_TUNING:-} ]]; then UI_ITEMS[4]="$(ui_mark "$light_tune") 按初装文件设置网络调优"; fi
@@ -106,7 +110,8 @@ light_plan() {
         if ((has_jobs)); then UI_ITEMS[6]='保留现有维护计划'; fi
         UI_ITEMS[7]="$(ui_mark "$LIGHT_AGH") AdGuard Home（仅本机）"
         if ((configured_agh)); then UI_ITEMS[7]='[✓] 保留本机 AdGuard Home'; fi
-        ui_multi op '轻量模式 > 组件清单' '  不安装 Nginx、ACME 或 Bark。未勾选的已有系统设置保持不变。'
+        if [[ ${INITIAL_PLAN:-} == light ]]; then op=9 replayed=1
+        else ui_multi op '轻量模式 > 组件清单' '  不安装 Nginx、ACME 或 Bark。未勾选的已有系统设置保持不变。'; fi
         case $op in
             1|2) ui_feedback 'Xray 和 Geo 为必选项。' ;;
             3) light_fw=$((1-light_fw)) ;;
@@ -121,6 +126,10 @@ light_plan() {
             8) light_editor ;;
             9)
                 ui_page '轻量模式 > 安装预览'
+                if ((replayed)); then
+                    ui_row 继续初装 "${UI_ITEMS[7]}" "${UI_ITEMS[3]}"
+                    ui_row 系统设置 "${UI_ITEMS[4]}" "${UI_ITEMS[5]}" "${UI_ITEMS[6]}"
+                fi
                 if ! light_target_check; then ui_pause; continue; fi
                 if ((LIGHT_AGH)) && service_paused AdGuardHome; then
                     ui_row 'AdGuard Home' '保持临时停止'
@@ -135,7 +144,7 @@ light_plan() {
                 ui_row 'XHTTP 路径' "$REAL_PATH"
                 ui_row 'DNS 分流' "$DOMAIN_STRATEGY"
                 initial_summary "$LIGHT_AGH" 0
-                if ((light_guard)); then initial_security_summary; fi
+                if ((light_guard)); then initial_security_summary || { ui_pause; continue; }; fi
                 if ((light_jobs)); then
                     if [[ -n ${INITIAL_MAINTENANCE:-} ]]; then profile_schedule_row || { ui_pause; continue; }
                     else ui_row 每日维护 '北京时间 03:15，系统更新后按需重启'; fi

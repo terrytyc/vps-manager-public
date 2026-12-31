@@ -45,6 +45,7 @@ operations/checks.sh
 ui/speed.sh
 ui/dashboard.sh
 operations/diagnostics.sh
+operations/initial_retry.sh
 operations/deployment.sh
 system/scheduler.sh
 ui/schedule.sh

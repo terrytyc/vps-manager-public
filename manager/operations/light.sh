@@ -9,16 +9,24 @@ light_apply() (
     local how=$1 scope=$2 STAGE='' FORCE_SERVICES=0 CONFIG_APPLY_EXTERNAL=0
     local DEFER_FIREWALL=1 CONFIG_FIREWALL=existing keep_paused=0
     local light_fw=${light_fw:-1} light_jobs=${light_jobs:-1} light_guard=${light_guard:-1} light_tune=${light_tune:-1}
+    if [[ ${INITIAL_PLAN:-} == light && $scope != previewed ]]; then
+        read -r light_fw light_jobs light_guard light_tune <<<"$INITIAL_CHOICES"
+    fi
     local -a parts=(xray system)
     is_light || die '缺少轻量模式参数'
     if [[ -e $STATE_DIR/settings.json || -L $STATE_DIR/settings.json ]]; then
         light_installed || die '现有部署不是轻量模式，请先使用模式切换。'
     else load_config preflight; fi
     light_check_paths
+    if [[ $how == deploy ]] && ((light_guard)); then profile_security_preflight || return 1; fi
     stack_flags 1 1 preflight
     if [[ $scope != previewed ]]; then
         if [[ -s $STATE_DIR/stack.json ]] && jq -e '.agh==true' "$STATE_DIR/stack.json" >/dev/null; then LIGHT_AGH=1; fi
         if [[ -x $AGH_BIN && -s $AGH_CONF ]]; then LIGHT_AGH=1; fi
+        # 无人值守初装和重试没有向导确认，提交前核对本机 DNS 依赖。
+        if [[ $how == deploy && ${INITIAL_READY:-0} == 1 ]] && ((!LIGHT_AGH)); then
+            light_agh_inactive initial
+        fi
     fi
     if ((LIGHT_AGH)); then parts+=(agh); fi
     if [[ $how == restore ]]; then
@@ -62,6 +70,7 @@ light_apply() (
     stage_services
     check_ports_before_install 1
     if ((light_fw)); then CONFIG_FIREWALL=full; firewall_sync full initial; fi
+    if [[ $how == deploy ]]; then initial_checkpoint light; fi
     commit_config 1
     ensure_log_links
     if ((keep_paused)); then log 'AdGuard Home 保持临时停止。'
@@ -73,10 +82,12 @@ light_apply() (
         if ((light_jobs)); then daily_ensure 03:15 light; else daily_init_disabled; fi
         job_rotation ensure
         if ((light_guard)); then guard_setup; fi
-        if ((light_tune)); then tuning_prompt auto; fi
+        if ((light_tune)); then
+            if [[ $scope == previewed ]]; then tuning_prompt auto; else tuning_deploy; fi
+        fi
     fi
     health || die '轻量部署后自检失败，请查看诊断。'
-    if [[ $how == deploy ]]; then finish_redeployment; fi
+    if [[ $how == deploy ]]; then finish_redeployment; initial_complete; fi
     log '轻量部署完成，请重新导出客户端配置。'
 )
 
@@ -93,8 +104,9 @@ light_agh_inactive() {
     impact=$(dns_agh_impact "$DNS_JSON" 53335 light) || die '无法核对 Xray 对本机 DNS 的依赖，请核对 DNS 分流。'
     case $impact in
         none) ;;
-        shared) if [[ $1 == verify || $1 == deploy ]]; then ui_warn 'AdGuard Home 未运行，请核对 Xray 的备用 DNS。'; fi ;;
+        shared) if [[ $1 == verify || $1 == deploy || $1 == initial ]]; then ui_warn 'AdGuard Home 未运行，请核对 Xray 的备用 DNS。'; fi ;;
         *)
+            if [[ $1 == initial ]]; then die 'Xray DNS 依赖本机 AdGuard Home。请在初装文件中启用 adguard_home 或调整 xray_dns，未安装。'; fi
             if [[ $1 == deploy ]]; then die 'Xray DNS 依赖已临时停止的 AdGuard Home。请先启动服务或调整 DNS 分流，未安装。'; fi
             if [[ $1 == verify ]]; then die '已应用轻量配置，但 Xray DNS 依赖的本机 AdGuard Home 未运行，请核对服务。'; fi
             die 'Xray DNS 依赖本机 AdGuard Home，但该服务已停用，未切换。请先启动服务或调整 DNS 分流。' ;;
