@@ -58,7 +58,10 @@ audit_apps() {
         for msg in "${AGH_CONF%/*}" "$AGH_WORK" "$AGH_WORK/data" "$AGH_WORK/userfilters"; do
             audit_path "$msg" d "700 $AGH_USER:$AGH_GROUP"
         done
-        if ((!light)) && [[ $(agh_cert_users) == @agh* ]] && ! agh_cert_access_ready; then issue 'AdGuard Home 证书或私钥只读权限异常'; fi
+        if ((!light)); then
+            if ! msg=$(agh_cert_users); then issue '无法核验 AdGuard Home 证书配置'
+            elif [[ $msg == @agh* ]] && ! agh_cert_access_ready; then issue 'AdGuard Home 证书或私钥只读权限异常'; fi
+        fi
         if service_paused AdGuardHome && service_autostart_enabled AdGuardHome; then
             note 'AdGuard Home 已临时停止，保留开机启动'
         elif ! service_autostart_enabled AdGuardHome || ! systemctl is-active --quiet AdGuardHome; then
@@ -181,6 +184,7 @@ audit_install() (
     }
     if ((light)); then ui_title '轻量模式管理参数与生成配置'
     else ui_title '管理参数、生成配置与站点'; fi
+    if initial_pending; then issue "$(initial_status)"; fi
     if config_apply_pending; then issue "$(config_apply_status)"; fi
     STAGE=$(mktemp -d "$WORK/audit.XXXXXXXX")
     if ! xray_absent_for_apps; then

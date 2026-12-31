@@ -137,6 +137,19 @@ for mode in absent healthy failed; do
     check_status "$want" "$count" main --audit
 done
 echo 'PASS menu and CLI diagnostics agree on absent, healthy and broken guard'
+(
+    guard_rc=0
+    echo '{}' >"$STATE_DIR/initial.pending.json"
+    [[ ! -e $STATE_DIR/config.pending-apply ]]
+    for opt in --check --audit; do
+        check_status 3 1 main "$opt"
+        grep -q '初装未完成' "$box/result"
+    done
+    rm "$STATE_DIR/initial.pending.json"
+    check_status 0 1 main --check
+    check_status 0 1 main --audit
+)
+echo 'PASS 诊断和安装自检独立报告未完成初装，续装后恢复正常'
 
 guard_call() {
     case $1 in

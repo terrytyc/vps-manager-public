@@ -221,6 +221,10 @@ patrol_run() {
     local check_cert=0 light=0
     if light_installed; then light=1; fi
     PATROL_FAILED=0 PATROL_CRITICAL=0
+    if initial_pending; then
+        patrol_mark "$(initial_status)" 1
+        PATROL_CRITICAL=1
+    fi
     if config_apply_pending; then
         patrol_mark "$(config_apply_status)" 1
         PATROL_CRITICAL=1
@@ -277,7 +281,10 @@ patrol_run() {
     # 重启前仍单独核对持久自启，不改变手动更新的重启条件。
     if [[ $patrol_mode == show ]]; then
         if daily_verify show; then
-            if [[ -f $STATE_DIR/daily.json ]]; then patrol_mark '每日维护计划' 0; fi
+            if [[ -f $STATE_DIR/daily.json ]]; then patrol_mark '每日维护计划' 0
+            elif ((!light)) && [[ -s $CERT_DIR/.acme/active ]]; then
+                patrol_mark '每日维护计划缺失，无法确认 ACME 自动续期，请在 5 → 3 核对' 1
+            fi
         else patrol_mark '每日维护计划、组件或 cron 异常，请在 5 → 3 核对' 1; fi
     elif [[ -f $STATE_DIR/daily.json && ! -L $STATE_DIR/daily.json ]] &&
        jq -e 'any(.[]; .==true)' "$STATE_DIR/daily.json" >/dev/null 2>&1; then

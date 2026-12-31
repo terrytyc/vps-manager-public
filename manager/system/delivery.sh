@@ -53,25 +53,39 @@ agh_cert_users() {
     local agh=${1:-${AGH_CONF:-/etc/AdGuardHome/AdGuardHome.yaml}}
     [[ -f $agh ]] || return 0
     if [[ $agh == /etc/AdGuardHome/AdGuardHome.yaml && ! -x ${AGH_BIN:-/usr/local/bin/AdGuardHome} ]] && ! systemctl is-active --quiet AdGuardHome; then return 0; fi
-    awk -v crt="$CERT_DIR/fullchain.crt" -v key="$CERT_DIR/private.key" '
-        /^[^[:space:]#]/ { tls=($1=="tls:") }
-        tls { gsub(/["\047]/, "", $2) }
-        tls && $1=="enabled:" && $2=="true" { on=1 }
-        tls && $1=="certificate_path:" && $2==crt { c=1 }
-        tls && $1=="private_key_path:" && $2==key { k=1 }
-        tls && $1=="server_name:" { host=$2 }
-        tls && $1=="port_dns_over_tls:" { dot=$2 }
-        tls && $1=="port_dns_over_quic:" { doq=$2 }
-        tls && $1=="port_https:" { https=$2 }
-        END {
-            if(on && c && k){
-                print "@agh"; print host
-                if(dot+0>0) print "@port=" dot " " host
-                if(https+0>0 && https!=dot) print "@port=" https " " host
-                if(doq+0>0) print "@doq=" doq " " host
-            }
-        }
-    ' "$agh"
+    # 与编辑和恢复共用 YAML 语义。解析失败不能当作未引用证书，错误中也不回显原文。
+    python3 -IB - "$agh" "$CERT_DIR" <<'PY'
+import re, sys
+try:
+    import yaml
+except ImportError:
+    sys.exit('核对 AdGuard Home 证书需要 python3-yaml。')
+try:
+    with open(sys.argv[1], encoding='utf-8') as stream:
+        tls = yaml.safe_load(stream).get('tls', {})
+    enabled = tls.get('enabled', False)
+    if type(enabled) is not bool:
+        raise ValueError
+    if not enabled or tls.get('certificate_path') != sys.argv[2] + '/fullchain.crt' or \
+            tls.get('private_key_path') != sys.argv[2] + '/private.key':
+        sys.exit()
+    host = tls.get('server_name')
+    if host is None:
+        host = ''
+    if not re.fullmatch(r'[A-Za-z0-9.-]{0,253}', host):
+        raise ValueError
+    ports = [tls.get(key, 0) for key in ('port_dns_over_tls', 'port_https', 'port_dns_over_quic')]
+    if not all(type(p) is int and 0 <= p <= 65535 for p in ports):
+        raise ValueError
+except Exception:
+    sys.exit('无法读取 AdGuard Home 证书配置，请检查 YAML 和 TLS 字段。')
+print('@agh', host, sep='\n')
+for port in dict.fromkeys(ports[:2]):
+    if port:
+        print(f'@port={port} {host}')
+if ports[2]:
+    print(f'@doq={ports[2]} {host}')
+PY
 }
 
 cert_covers() {

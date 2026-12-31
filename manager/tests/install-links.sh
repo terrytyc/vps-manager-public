@@ -175,6 +175,14 @@ for scenario in preview udp partial partial-add stack-deploy stack-restore core-
         web-invalid) grep -q 模拟新站点 "$base/out" ;;
         marker-failure) grep -q 无法保存 "$base/out" ;;
     esac
+    if [[ $scenario == udp ]]; then
+        save_state "$STATE_DIR/settings.json"
+        : >"$events"
+        if (preview_config) >"$base/preview" 2>&1; then exit 1; fi
+        grep -q 'UDP 5556 已被其他程序占用' "$base/preview"
+        [[ $(<"$events") == $'lock\nconflict' && ! -e $pending ]]
+        echo 'PASS 完整模式配置预览核对候选独立 TLS 的 HTTP/3 端口'
+    fi
     echo "PASS 合并重装提前拒绝 $scenario"
 done
 for scenario in locked fetching; do

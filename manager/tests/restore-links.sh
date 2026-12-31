@@ -78,6 +78,64 @@ cb_restore "mix:system=$stale" system >"$box/out" 2>&1
 [[ $(cat "$events") == '7411/udp 0.0.0.0/0' && $(cb_sysinfo system) == "$info" ]]
 echo 'PASS 组合恢复按本机服务计算需要的放行项，归档的过期端口不会被重新开放'
 
+# 同一手动恢复点包含 Bark 和备份策略，系统包没有主机文件。
+(
+    live=$box/policy-bark
+    mkdir -p "$live$STATE_DIR" "$live$BARK_DATA" "$live${BARK_UNIT%/*}" "$live${BARK_BIN%/*}" "$live/etc/sysctl.d"
+    cb_sysinfo(){ printf '{"time":"%s","ufw":[]}\n' "${schedule:-none}"; }
+    touch "$live$BARK_BIN"
+    chmod 700 "$live$BARK_BIN"
+    bark_render_unit >"$live$BARK_UNIT"
+    echo archived >"$live$BARK_DATA/bark.db"
+    policy=$(cb_policy)
+    cb_engine policy-write "$(jq -c '.keep=3' <<<"$policy")" "$policy"
+    point=$(cb_capture manual combined bark system)
+    store=$live/root/bak/components
+    jq -e '.metadata.parts.system.roots=={}' "$store/$point/manifest.json" >/dev/null
+    cb_engine policy-write "$policy" "$(cb_policy)"
+    echo current >"$live$BARK_DATA/bark.db"
+    file=$live/etc/sysctl.d/99-zz-xray-buffer.conf
+    for key in net.ipv4.tcp_{r,w}mem; do
+        echo "$key = 4096 65536 16777216" >>"$file"
+        echo '4096 65536 4194304' >>"$live$STATE_DIR/tcp.original"
+        echo '4096 65536 16777216' >"$live/$key"
+    done
+    cp "$file" "$box/saved-tcp"
+    tuning_can_write(){ :; }
+    tuning_read(){ cat "$live/$1"; }
+    tuning_set(){ echo "$2" >"$live/$1"; echo tuning >>"$events"; }
+    firewall_sync(){ echo ufw >>"$events"; }
+    cb_daily_restore(){ echo daily >>"$events"; }
+    systemctl(){
+        case $* in
+            "stop $BARK_SERVICE") touch "$box/stopped" ;;
+            "start $BARK_SERVICE") rm "$box/stopped" ;;
+            "is-active --quiet $BARK_SERVICE") [[ ! -e $box/stopped ]] ;;
+            *) exit 99 ;;
+        esac
+    }
+    bark_wait(){ [[ ! -e $box/wait ]] ; }
+    record=$store/.restore-$point.json
+    stat(){
+        if [[ $* == "-c %a:%u $record" ]]; then command stat -c '%a:0' "$record"
+        else command stat "$@"; fi
+    }
+    : >"$events"
+    touch "$box/wait"
+    if cb_restore "$point" bark system >"$box/out" 2>&1; then exit 1; fi
+    jq -e '.phase=="services" and .changed=="bark" and .services.ufw==null and .params==[]' "$record" >/dev/null
+    [[ $(<"$live$BARK_DATA/bark.db") == archived && $(cb_policy | jq .keep) == 3 ]]
+    # 模拟旧版进度带入全量 UFW。即使目标机随后有计划，也只应继续应用 Bark。
+    jq '.changed="bark system" | .services.ufw="1"' "$record" >"$box/old-record"
+    mv "$box/old-record" "$record"
+    rm "$box/wait"
+    schedule=03:15 cb_restore "$point" bark system >"$box/out" 2>&1
+    [[ ! -e $record && ! -s $events ]]
+    cmp "$file" "$box/saved-tcp"
+    for key in net.ipv4.tcp_{r,w}mem; do [[ $(tuning_read "$key") == '4096 65536 16777216' ]]; done
+    echo 'PASS 联合恢复 Bark 和仅含策略的系统包，发布及重试均不改动主机 TCP、防火墙或维护计划'
+)
+
 live=$box/uninstalled
 mkdir -p "$live$STATE_DIR" "$live$CERT_DIR/.acme" "$live$BARK_DATA" "$live${BARK_UNIT%/*}"
 daily_json >"$live$STATE_DIR/daily.json"

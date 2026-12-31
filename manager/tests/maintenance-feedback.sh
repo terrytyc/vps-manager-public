@@ -228,5 +228,13 @@ echo 'PASS Bark 三种通知共用受管服务和监听归属检查，停用、�
     daily_json >"$STATE_DIR/daily.json"
     if check_acme passive >"$box/result" 2>&1; then exit 1; fi
     grep -q '定时服务未运行' "$box/result"
+    rm "$STATE_DIR/daily.json"
+    systemctl() { [[ $* == 'is-active --quiet cron' || $* == 'is-active --quiet nginx' ]]; }
+    for mode in passive direct; do
+        if check_acme "$mode" >"$box/result" 2>&1; then exit 1; fi
+        grep -q '无法确认 ACME 自动续期' "$box/result"
+    done
+    [[ ! -e $STATE_DIR/daily.json ]]
+    echo 'PASS cron 运行但开关与任务同时缺失时，证书自检和独立检查均拒绝按默认值通过'
 )
 echo 'PASS 全部停用及延迟建计划时复用证书不启动 cron，启用续期后仍检测 cron'

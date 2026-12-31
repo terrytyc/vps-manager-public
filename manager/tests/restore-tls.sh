@@ -14,6 +14,7 @@ source <(sed -n '/^agh_wait_configured() {/,/^}/p' components/adguardhome.sh)
 source components/releases.sh
 source system/certificates.sh
 source system/delivery.sh
+source system/listeners.sh
 
 WORK=$box STATE_DIR=$box/state CONF=$box/config CERT_DIR=$box/cert ACME=$box/acme/acme.sh
 UNIT=$box/xray.service XRAY=$box/xray SITE=$box/site ROTATE=$box/rotate/xray
@@ -41,9 +42,22 @@ ui_row() { printf '%s\n' "$*" >>"$box/preview"; }
 systemctl() {
     echo "$*" >>"$events"
     if [[ ${paused:-} && $* == 'is-active --quiet AdGuardHome' ]]; then return 1; fi
+    if [[ $* == 'show -p MainPID --value xray' ]]; then echo 101; return; fi
+    if [[ $* == 'show -p InvocationID --value xray' ]]; then printf 'a%.0s' {1..32}; return; fi
     case $1 in is-active|reload|restart|start) : ;; *) exit 92 ;; esac
 }
-read_state() { DOMAIN=$(jq -er .DOMAIN "$1"); }
+ss() {
+    local port=${3##*:}
+    echo "listener $port" >>"$events"
+    if [[ $port == "${missing:-}" ]]; then return 0; fi
+    if [[ $port == "${other_pid:-}" ]]; then echo 'users:(("xray",pid=102,fd=3))'
+    else echo 'users:(("xray",pid=101,fd=3))'; fi
+}
+is_light() { return 1; }
+read_state() {
+    DOMAIN=$(jq -er .DOMAIN "$1")
+    P_VIS=11000 P_REAL=0 P_TLS=$(jq -er .P_TLS "$1")
+}
 validate_domain() { [[ $DOMAIN == site.example ]]; }
 validate_settings() { :; }
 cb_check_site() { :; }
@@ -101,6 +115,27 @@ for port in 8443 1029; do
 done
 echo 'PASS 独立 TLS 关闭时组合恢复跳过端口 0，保留 Nginx 和空域名 AGH 的证书核验'
 
+(
+    # 服务 active 不代表所有必需入口已由新进程接管。重试同一实例也不能跳过复查。
+    cb_preflight "$target" xray
+    echo '{}' >"$pending"
+    for port in 443 18081 18082 11000; do
+        if missing=$port cb_activate xray; then exit 1; fi
+        jq -e '.completed.xray==null' "$pending" >/dev/null
+    done
+    if other_pid=443 cb_activate xray; then exit 1; fi
+    jq -e '.completed.xray==null' "$pending" >/dev/null
+    : >"$events"
+    cb_activate xray
+    jq -e '.completed.xray==("a"*32)' "$pending" >/dev/null
+    if grep -Eq '^listener (0|80|8443|8444)$|^is-active --quiet nginx$' "$events"; then exit 1; fi
+    CB_SVC[xray]=verify
+    : >"$events"
+    if missing=443 cb_activate xray; then exit 1; fi
+    if grep -qx 'restart xray' "$events"; then exit 1; fi
+)
+echo 'PASS 完整模式恢复 Xray 核对当前进程的全部必需监听，缺失或归属错误不记进度，重试仍核验'
+
 origin=test cb_diff='xray acme' operation=apply retained_db=''
 echo '{"selected":["xray","acme"]}' >"$tmp/plan.json"
 : >"$tmp/sys-values"
@@ -132,6 +167,7 @@ fixture dns.example
 : >"$box/cert-checks"
 cb_preflight "$target" xray acme
 [[ $(<"$box/cert-checks") == $'site.example\ndns.example' ]]
+if missing=443 cb_activate xray acme; then exit 1; fi
 if fault=12443 cb_activate xray acme; then exit 1; fi
 : >"$events"
 cb_activate xray acme

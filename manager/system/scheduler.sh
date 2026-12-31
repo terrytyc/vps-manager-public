@@ -99,6 +99,10 @@ daily_load() {
             [.os,.agh,.xray,.geo,.acme,(.bark // false)] | map(tostring) | join(" ")' "$f" 2>/dev/null) ||
             { log '每日维护设置格式错误，保留原文件'; return 1; }
         read -r DAILY_OS DAILY_AGH DAILY_XRAY DAILY_GEO DAILY_ACME DAILY_BARK <<<"$row"
+    elif [[ ${1:-} == acme ]]; then
+        # 受管证书必须有明确的续期开关，不能用新机默认值代替缺失的计划。
+        log '每日维护设置缺失，无法确认 ACME 自动续期，请在 5 → 3 核对。'
+        return 1
     elif light_installed; then
         daily_light_defaults
     fi

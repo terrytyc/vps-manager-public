@@ -179,6 +179,19 @@ echo 'PASS 自选安装同时编辑 DNS 并移除 AdGuard Home 时按新配置�
     rm "$STATE_DIR/config.pending-apply"
 )
 echo 'PASS 预览后新增待应用记录时在锁内中止，不重复计算计划或写入配置'
+(
+    touch "$box/stopped"
+    yesno() { rm "$box/stopped"; }
+    : >"$events"
+    set +e
+    (set -e; install_review) >"$box/log" 2>&1
+    code=$?
+    set -e
+    [[ $code == 1 && $(<"$events") == $'render\nplan\nlock' ]]
+    grep -q 'Nginx 启动' "$box/log"
+    grep -q 'nginx 运行状态已变化' "$box/log"
+)
+echo 'PASS 自选安装确认前 Nginx 已启动，锁内拒绝复用旧计划'
 yesno() { return 0; }
 replace[1]=1
 : >"$events"

@@ -193,6 +193,7 @@ overview_collect() {
 }
 overview_pending() {
     local callbacks
+    if initial_pending; then printf '%s\n' "$(initial_status)"; fi
     if config_apply_pending; then printf '%s\n' "$(config_apply_status)"; fi
     if [[ -e $STATE_DIR/xray.pending-update || -L $STATE_DIR/xray.pending-update ]] && ! xray_intentionally_absent; then
         case $(xray_update_state) in

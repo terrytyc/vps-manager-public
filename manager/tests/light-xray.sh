@@ -168,6 +168,30 @@ echo 'PASS 客户端区分 IPv4、IPv6 连接地址和 REALITY 目标，单改�
 
 cp -a "$CONF" "$box/before"
 cp "$STATE_DIR/settings.json" "$box/settings"
+(
+    # 用户确认前，服务已被自动拉起。旧计划的 start 不会让它重新加载配置。
+    rm "$box/running"
+    yesno() { touch "$box/running"; }
+    cb_before() { unexpected; }
+    if (edit 0 7412 192.0.2.43) >"$box/review" 2>&1; then exit 1; fi
+    grep -q 'Xray 启动' "$box/review"
+    grep -q 'xray 运行状态已变化' "$box/review"
+    [[ -f $box/running && ! -s $events && ! -e $STATE_DIR/config.pending-apply ]]
+    diff -qr "$box/before" "$CONF" >/dev/null
+    cmp "$box/settings" "$STATE_DIR/settings.json"
+)
+echo 'PASS 轻量模式确认前 Xray 已自行启动，放弃旧动作且不写入配置'
+(
+    # 直接执行配置预览也应检查保存的独立端口，不能把占用冲突显示成正常计划。
+    ss() {
+        if [[ $* == '-H -lntp sport = :7412' ]]; then echo 'users:(("other",pid=456,fd=7))'; fi
+    }
+    if (preview_config) >"$box/busy" 2>&1; then exit 1; fi
+    grep -q '端口 7412 被其他服务占用' "$box/busy"
+    [[ ! -s $events && ! -e $STATE_DIR/config.pending-apply ]]
+    cmp "$box/settings" "$STATE_DIR/settings.json"
+)
+echo 'PASS 轻量配置预览提前发现已占用的独立端口'
 for fault in restart listener firewall; do
     : >"$events"
     rm -f "$box/fault" "$box/applied"

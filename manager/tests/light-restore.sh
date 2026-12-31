@@ -31,6 +31,7 @@ health() { is_light && echo health >>"$events"; }
 systemctl() {
     case $* in
         'is-active --quiet xray') [[ -e $live$XRAY ]] ;;
+        'show -p MainPID --value xray') echo 101 ;;
         'show -p InvocationID --value xray') printf '1%.0s' {1..32} ;;
         'is-active --quiet AdGuardHome'|'cat AdGuardHome'|'is-active --quiet nginx') return 1 ;;
         'restart xray'|'disable --now xray'|daemon-reload) echo "$*" >>"$events" ;;
@@ -302,6 +303,7 @@ echo 'PASS 轻量恢复核对真实入口、DNS 依赖、面板监听和维护�
         case $* in
             'is-active --quiet xray') return 0 ;;
             'is-active --quiet AdGuardHome') ((active)) ;;
+            'show -p MainPID --value xray') echo 101 ;;
             'show -p InvocationID --value xray') printf '1%.0s' {1..32} ;;
             'stop AdGuardHome') active=0; echo stopped >>"$events" ;;
             'start AdGuardHome') active=1; echo started >>"$events" ;;

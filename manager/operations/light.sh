@@ -210,6 +210,7 @@ mode_switch() (
     local handover=''
     local answer='' id='' add_agh=0 add_bark=0
     begin_edit full
+    if initial_pending; then config_apply_hint; return 1; fi
     require_v2
     if config_apply_pending || xray_intentionally_absent; then die '请先完成现有部署的应用或修复。'; fi
     if is_light; then

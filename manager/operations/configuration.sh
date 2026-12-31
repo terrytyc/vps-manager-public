@@ -152,6 +152,8 @@ apply_changes() {
     local -A actions=()
     local mode=$1 cert=$2 has_effect=0 QUIET_REALITY=0
     local repair_rotation=0 repair_only=0
+    # 编辑会改变续装记录所核对的参数摘要，先由安装向导完成原计划。
+    if initial_pending; then config_apply_hint; return 1; fi
     if is_light; then cert=0; fi
     if ((!mode)); then
         if config_apply_pending; then config_apply_hint; return 1; fi
@@ -173,7 +175,7 @@ apply_changes() {
     if ((!has_effect && !cert)); then return 0; fi
     if ! yesno "确认应用以上修改？"; then ui_feedback "已取消，原配置保持不变。"; return 0; fi
     ui_report
-    lock_edit
+    lock_config_plan actions
     if ((repair_only)); then
         if ((repair_rotation)); then job_rotation || return 1; fi
         enable_proxy_services

@@ -41,7 +41,7 @@ agh_admin_show() {
             fi
             ui_row '配置校验' '通过'
             if light_installed; then
-                light_agh_probe "$STATE_DIR/settings.json" || return 1
+                light_agh_probe "$STATE_DIR/settings.json" check || return 1
                 ui_row '本机 DNS' '已应答'
             else
                 target=$(agh_admin_data domain) || return 1

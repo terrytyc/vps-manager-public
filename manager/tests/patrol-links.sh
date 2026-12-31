@@ -92,6 +92,14 @@ check_bark_batch() {
 
 check 0 '1/1 通过'
 (
+    echo '{}' >"$STATE_DIR/settings.json"
+    echo '{}' >"$STATE_DIR/initial.pending.json"
+    check 1 '初装未完成'
+    rm "$STATE_DIR/initial.pending.json" "$STATE_DIR/settings.json"
+    check 0 '1/1 通过'
+)
+echo 'PASS 独立巡检和重启前检查均能发现仅剩的初装进度'
+(
     daily_os_only
     daily_json >"$STATE_DIR/daily.json"
     daily_render 03:15 >"$box/tab"
@@ -130,6 +138,18 @@ check 0 '1/1 通过'
     check_health 3
     rm "$box/cron.d/old"
     check 0 '1/1 通过'
+    mkdir -p "$CERT_DIR/.acme"
+    echo sample >"$CERT_DIR/.acme/active"
+    check_health 3
+    grep -q '无法确认 ACME 自动续期' "$box/result"
+    if (diagnose_jobs) >"$box/result" 2>&1; then exit 1; fi
+    grep -q '无法确认 ACME 自动续期' "$box/result"
+    daily_none
+    daily_json >"$STATE_DIR/daily.json"
+    check_health 0
+    [[ $(diagnose_jobs) == *自动续期已关闭* ]]
+    rm "$CERT_DIR/.acme/active" "$STATE_DIR/daily.json"
+    echo 'PASS 受管证书缺少计划与开关时报错，明确停用续期和未接管时不误报'
     for item in XRAY GEO AGH BARK ACME; do
         daily_os_only
         printf -v "DAILY_$item" %s true

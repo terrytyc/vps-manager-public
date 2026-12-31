@@ -1,3 +1,8 @@
+# 配置已应用后，首次安装的附加任务仍可能中断。两份进度独立核对。
+initial_pending() {
+    [[ -f $STATE_DIR/settings.json && ( -e $STATE_DIR/initial.pending.json || -L $STATE_DIR/initial.pending.json ) ]]
+}
+initial_status() { printf '初装未完成，请回到 1 → 1 安装向导继续。'; }
 # 仅保存尚未应用的本机动作，不保存参数或可执行文本。恢复备份有自己的重试记录。
 config_apply_pending() {
     [[ -e $STATE_DIR/config.pending-apply || -L $STATE_DIR/config.pending-apply ]]
@@ -105,7 +110,7 @@ config_apply_status() {
 }
 config_apply_hint() {
     if config_apply_pending; then log "$(config_apply_status)"; fi
-    if initial_pending; then log "初装未完成，请回到安装向导继续。"; fi
+    if initial_pending; then log "$(initial_status)"; fi
 }
 # 只承认新的受管 Xray 进程加载当前磁盘配置、接手对应监听后的重启。
 config_xray_loaded() (

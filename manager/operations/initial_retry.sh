@@ -1,8 +1,5 @@
 # 代理配置先于证书、附加应用和系统设置发布。只保存后续步骤仍需要的选项，
 # 不保存代理私钥、手填明文密码或初装文件路径。已有部署永远以 settings.json 为准。
-initial_pending() {
-    [[ -f $STATE_DIR/settings.json && ( -e $STATE_DIR/initial.pending.json || -L $STATE_DIR/initial.pending.json ) ]]
-}
 initial_fingerprint() {
     jq -ceS . "$1" | sha256sum | cut -d' ' -f1
 }

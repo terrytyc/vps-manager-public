@@ -12,7 +12,6 @@ cb_restore() (
     local restore_mode=apps-only cb_host pending origin retry='' check item live_agh=''
     local retained_db='' db_changed=0 replan=0 latest_db=''
     shift
-    if [[ " $* " == *' system '* ]]; then restore_mode=with-system; fi
     local -a changed=() before_restore=()
     [[ $# -gt 0 ]] || die '请先选择组件'
     tmp=$(mktemp -d "$WORK/components.XXXXXXXX")
@@ -33,6 +32,7 @@ cb_restore() (
         ui_restore_point '恢复点' "$id"
     fi
     IFS='|' read -r MODE system_files at origin policy_changed partial cb_network cb_diff <<<"$summary"
+    if ((system_files)); then restore_mode=with-system; fi
     if [[ $MODE == light ]]; then ui_row '部署模式' '轻量（不涉及站点和证书）'; fi
     if [[ -f $pending ]]; then
         [[ ! -L $pending && $(stat -c '%a:%u' "$pending") == 600:0 ]] || die '恢复执行记录属性异常'
@@ -173,6 +173,11 @@ cb_restore() (
             fi
         done
     fi
+    # 无主机文件的系统包只参与策略写入和恢复前备份。其他组件仍按各自范围应用和重试。
+    if ((!system_files)) && [[ " $cb_diff " == *' system '* ]]; then
+        read -r -a changed <<<"${cb_diff/system/}"
+        cb_diff=${changed[*]}
+    fi
     if ((fresh)) && [[ $retry != daily ]]; then seed_apps=1; fi
     if [[ " $cb_diff " == *' system '* ]] && ((!policy_only)); then
         if [[ $cb_network ]]; then ui_row '网络调优' "$(jq -r '.network | [.["net.ipv4.tcp_congestion_control"],.["net.core.default_qdisc"]] | map(select(.)) | join(" / ")' "$tmp/plan.json")"; fi
@@ -245,7 +250,7 @@ cb_restore() (
         live_agh=${CB_SVC[live_agh]:-}
         printf '%s\n' "${CB_SVC_PARAMS[@]}" >"$tmp/sys-values"
     fi
-    if [[ -n $retry ]]; then
+    if [[ -n $retry ]] && ((system_files)); then
         if [[ $cb_network && $retry != daily ]]; then
             # 重启或中断后，BBR/fq 的运行值可能已改变，重新使用预检结果。
             local checked_params=$tmp/validate/parameters
@@ -334,6 +339,8 @@ cb_restore() (
         if [[ " $* " == *' agh '* && -z $cb_host ]]; then agh_ensure_user || exit 1; fi
     elif [[ $retry ]]; then
         cb_retry_services "${changed[@]}" || die '无法读取待应用的服务清单。'
+        # 旧版曾将仅策略包误记为全量防火墙同步，保留组件自身的关联端口即可。
+        if ((!system_files)); then unset 'CB_SVC[ufw]'; fi
     else
         if [[ " $cb_diff " == *' agh '* && -z $cb_host ]]; then agh_ensure_user || exit 1; fi
         cb_quiesce "${changed[@]}" || die '暂停写入失败，未执行恢复'

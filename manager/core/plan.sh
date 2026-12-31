@@ -15,6 +15,23 @@ build_plan() {
     done <<<"$rows"
     [[ -n ${out[@xray]:-} && -n ${out[@nginx]:-} ]]
 }
+# 只有预览时未运行的服务才计划 start。若已自行启动，start 不会重新加载新配置。
+lock_config_plan() {
+    local -n confirmed=$1
+    local svc
+    lock_edit
+    # 新装缺少依赖时，拿锁后才生成计划。
+    [[ -n ${confirmed[*]:-} ]] || return 0
+    for svc in xray nginx; do
+        if [[ $svc == nginx ]] && is_light; then continue; fi
+        if systemctl is-active --quiet "$svc"; then
+            [[ ${confirmed[@$svc]} != start ]] && continue
+        else
+            [[ ${confirmed[@$svc]} == start ]] && continue
+        fi
+        die "$svc 运行状态已变化，尚未写入。请重新预览。"
+    done
+}
 service_caption() {
     case $1 in
         keep) printf 不变 ;;

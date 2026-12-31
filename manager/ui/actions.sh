@@ -73,11 +73,13 @@ service_action() {
 }
 preview_config() {
     local -A actions=()
-    local repair_rotation=0 repair_only=0 has_effect=0
+    local repair_rotation=0 repair_only=0 has_effect=0 handover=0
     lock_manager read
+    if initial_pending; then config_apply_hint; return 1; fi
     if xray_intentionally_absent; then die 'Xray 已卸载，请先在 1 → 1 补装。检查保留组件请选 1 → 4。'; fi
     load_config
     stage
+    check_ports
     if [[ -s $STATE_DIR/settings.json ]] && { is_light || [[ -f $NG_MAIN ]]; }; then
         describe_changes 1 0
     else

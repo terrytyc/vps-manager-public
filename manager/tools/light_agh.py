@@ -65,7 +65,7 @@ def dns_impact(draft, port, mode):
     return 'shared' if local_general or local_rule else 'none'
 
 
-def probe_names(settings):
+def probe_groups(settings, inspect):
     """Prefer a concrete local rule. Never send expressions or DNS URLs as names."""
     target = settings['DOMAIN'].lower()
     name_pattern = re.compile(r'(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}')
@@ -73,34 +73,37 @@ def probe_names(settings):
         raise ValueError
     draft = settings.get('dns', {'servers': []})
     kind = dns_impact(draft, 53335, 'light')
-    # When all general traffic goes to AGH, a single working rule is not a
-    # substitute for testing general resolution with the usual fallback.
-    if kind == 'rule':
-        exact, suffixes = [], []
-        for scheme, host, port, general, rules in upstreams(draft['servers']):
-            if general or scheme != 'plain' or host not in LIGHT_HOSTS or port != 53335:
-                continue
-            for rule in rules:
-                rule = rule.lower().removesuffix('.')
-                if rule.startswith('full:'):
-                    name = rule[5:]
-                    if len(name) <= 253 and name_pattern.fullmatch(name):
-                        exact.append(name)
-                else:
-                    name = rule.removeprefix('domain:')
-                    if target == name or target.endswith('.' + name):
-                        exact.append(target)
-                    elif len(name) <= 253 and name_pattern.fullmatch(name):
-                        suffixes.append(name)
-        if exact:
-            # A concrete target must not be displaced by the first two rules.
-            names = list(dict.fromkeys(exact))
-            names.sort(key=lambda name: name != target)
-            return ['explicit', *names[:2]]
-        if suffixes:
-            # A suffix can have working subdomains and no A record of its own.
-            return ['rule', *list(dict.fromkeys(suffixes))[:2]]
-    return [kind, *dict.fromkeys([target, 'example.com'])]
+    fallback = list(dict.fromkeys([target, 'example.com']))
+    # Fallback controls installation dependencies, not which local rules to inspect.
+    rules = [rule for scheme, host, port, _, domains in upstreams(draft['servers'])
+             if scheme == 'plain' and host in LIGHT_HOSTS and port == 53335 for rule in domains]
+    if not rules or (not inspect and kind != 'rule'):
+        yield [kind, *fallback]
+        return
+    # A working split rule does not prove that the sole general resolver works.
+    if kind == 'only':
+        yield [kind, *fallback]
+    exact, suffixes = [], []
+    for rule in rules:
+        rule = rule.lower().removesuffix('.')
+        if rule.startswith('full:'):
+            name = rule[5:]
+            if len(name) <= 253 and name_pattern.fullmatch(name):
+                exact.append(name)
+        else:
+            name = rule.removeprefix('domain:')
+            if target == name or target.endswith('.' + name):
+                exact.append(target)
+            elif len(name) <= 253 and name_pattern.fullmatch(name):
+                suffixes.append(name)
+    if exact:
+        # A concrete target must not be displaced by the first two rules.
+        names = list(dict.fromkeys(exact))
+        names.sort(key=lambda name: name != target)
+        yield ['explicit', *names[:2]]
+    else:
+        # A suffix can have working subdomains and no A record of its own.
+        yield ['rule', *(list(dict.fromkeys(suffixes))[:2] or fallback)]
 
 
 # A new machine can preview DNS rules before python3-yaml is available.
@@ -108,7 +111,8 @@ if sys.argv[2] in ('impact', 'probe'):
     try:
         if sys.argv[2] == 'probe':
             with open(sys.argv[1], encoding='utf-8') as stream:
-                print(*probe_names(json.load(stream)), sep='\n')
+                for group in probe_groups(json.load(stream), sys.argv[3:] in (['patrol'], ['check'])):
+                    print(*group, sep='\t')
         else:
             with os.fdopen(3) as stream:
                 print(dns_impact(json.load(stream), int(sys.argv[1]), sys.argv[3]))

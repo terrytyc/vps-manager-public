@@ -188,6 +188,21 @@ cb_resume() {
     done
     return "$failed"
 }
+# systemd 报告 active 时端口可能尚未就绪。只核对当前 Xray 进程，允许 Nginx 保持停用。
+cb_xray_listeners() (
+    local CONF=$1$CONF SITE=$1$SITE pid attempt detail
+    read_state "$1$STATE_DIR/settings.json" || exit 1
+    pid=$(systemctl show -p MainPID --value xray) && [[ $pid =~ ^[1-9][0-9]*$ ]] || die '无法确认 Xray 主进程。'
+    for attempt in {1..6}; do
+        if detail=$(health "$pid" 2>&1); then
+            [[ $(systemctl show -p MainPID --value xray) == "$pid" ]] || die '监听核验期间 Xray 主进程已变化。'
+            exit 0
+        fi
+        if ((attempt<6)); then sleep 0.5; fi
+    done
+    log "${detail:-Xray 监听核验失败。}"
+    exit 1
+)
 cb_activate() {
     local svc cb_host key value line detached=0 users
     local -a stamps=()
@@ -230,16 +245,10 @@ cb_activate() {
             *) return 1 ;;
         esac
         systemctl is-active --quiet "$svc" || return 1
-        if [[ $svc == xray && ${MODE:-full} == light ]]; then
-            ( read_state "$cb_host$STATE_DIR/settings.json" && health ) || return 1
-            if [[ ${CB_SVC[$svc]} != verify ]]; then
-                cb_service_done "$svc" || log "  $svc 运行正常，但未能记录进度。重试时可能再次应用。"
-            fi
-            continue
-        fi
         case $svc in
             xray|nginx)
                 # 进程已运行、磁盘摘要未变都不能证明重载成功。先核对实际监听，再记录应用进度。
+                if [[ $svc == xray ]]; then cb_xray_listeners "$cb_host" || return 1; fi
                 if [[ -z $DOMAIN ]]; then
                     if ((detached)); then
                         DOMAIN=$(SITE=$cb_host$SITE CERT_DIR=$cb_host$CERT_DIR site_cert_domain) || return 1
@@ -257,7 +266,7 @@ cb_activate() {
                 elif [[ $P_TLS != 0 ]]; then
                     cert_live_check $'@xray\n@port='"$P_TLS $DOMAIN" "$DOMAIN" || return 1
                 fi
-                stamps+=("$svc")
+                if [[ ${MODE:-full} != light ]]; then stamps+=("$svc"); fi
                 if [[ ${CB_SVC[$svc]} != verify ]]; then
                     cb_service_done "$svc" || log "  $svc 运行正常，但未能记录进度。重试时可能再次应用。"
                 fi ;;

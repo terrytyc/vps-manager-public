@@ -286,6 +286,44 @@ patrol_run reboot >/dev/null
 )
 echo 'PASS 轻量巡检使用备用域名，区分分流探针被过滤与本机无应答'
 (
+    STATE_DIR=$box/fallback-state
+    mkdir "$STATE_DIR"
+    plan() {
+        : >"$box/rule-probes"
+        jq -n --arg rule "$1" --arg general "${2:-1.1.1.1}" \
+           '{version:2,MODE:"light",DOMAIN:"target.example",dns:{servers:[$general,
+             {address:"127.0.0.1",port:53335,domains:["full:disabled.example"],enabled:false},
+             {address:"tcp+local://127.0.0.1:53335",domains:[$rule]}]}}' >"$STATE_DIR/settings.json"
+    }
+    agh_health() {
+        echo "$DOMAIN" >>"$box/rule-probes"
+        if [[ $DOMAIN == target.example || $DOMAIN == internal.example && $available == yes ]]; then return 0; fi
+        return 2
+    }
+    available=no
+    plan full:internal.example
+    [[ $(dns_agh_impact "$(jq -c .dns "$STATE_DIR/settings.json")" 53335 light) == shared ]]
+    if patrol_agh >"$box/out" 2>&1; then exit 1; fi
+    [[ $(<"$box/rule-probes") == internal.example ]]
+    available=yes
+    patrol_agh
+    [[ $(<"$box/rule-probes") == $'internal.example\ninternal.example' ]]
+    # 允许回退时只有巡检和显式检查额外验证分流，安装与恢复仍按实际依赖判断。
+    available=no
+    : >"$box/rule-probes"
+    light_agh_probe "$STATE_DIR/settings.json" wait
+    light_agh_probe "$STATE_DIR/settings.json"
+    [[ $(<"$box/rule-probes") == $'target.example\ntarget.example' ]]
+    plan geosite:local
+    patrol_agh >"$box/out"
+    grep -q '未验证实际分流规则' "$box/out"
+    [[ $(<"$box/rule-probes") == target.example ]]
+    plan full:internal.example tcp+local://127.0.0.1:53335
+    if patrol_agh >"$box/out" 2>&1; then exit 1; fi
+    [[ $(<"$box/rule-probes") == $'target.example\ninternal.example' ]]
+)
+echo 'PASS 允许回退时巡检仍核验本机分流，规则表达式标为待核对，唯一通用 DNS 单独验证'
+(
     ui_report() { :; }
     ui_toggle_confirm() { :; }
     component_agh_managed() { :; }

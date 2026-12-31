@@ -42,6 +42,45 @@ expected=$file_hash
 create
 expect_digest
 [[ ! -e $record && ! -e $box/events ]]
+(
+    # 使用实际初装模板和语义等价的手工 YAML，不接触宿主机证书或服务。
+    CERT_DIR=/etc/nginx/cert
+    users=$'@agh\npanel.example\n@port=1029 panel.example'
+    [[ $(agh_cert_users) == "$users" ]]
+    original=$AGH_CONF
+    AGH_CONF=$box/alternate.yaml
+    sed -e '/^tls:/,/^[^ ]/s/enabled: true/enabled: True/' \
+        -e 's/^  certificate_path:/  "certificate_path":/' "$original" >"$AGH_CONF"
+    [[ $(agh_cert_users) == "$users" ]]
+    light_installed() { return 1; }
+    agh_guard_unit() { :; }
+    agh_runtime_check() { :; }
+    agh_cert_access_ready() { :; }
+    cert_covers() { [[ $2 == panel.example ]]; }
+    systemctl() { [[ $* == 'is-active --quiet AdGuardHome' ]]; }
+    AGH_BIN=$box/fake-agh
+    touch "$AGH_BIN"; chmod 700 "$AGH_BIN"
+    agh_health() { :; }
+    cert_live_check() { [[ $1 == "$users" ]] || exit 91; touch "$box/tls-checked"; return 1; }
+    if patrol_agh; then exit 1; fi
+    [[ -e $box/tls-checked ]]
+    printf 'tls: {enabled: true, certificate_path: "%s/fullchain.crt", private_key_path: "%s/private.key", port_dns_over_tls: 853, port_dns_over_quic: 853}\n' \
+        "$CERT_DIR" "$CERT_DIR" >"$AGH_CONF"
+    [[ $(agh_cert_users) == $'@agh\n\n@port=853 \n@doq=853 ' ]]
+    for config in 'tls: {enabled: false}' 'tls: {enabled: true, certificate_path: /custom.crt}' '{}'; do
+        printf '%s\n' "$config" >"$AGH_CONF"
+        result=$(agh_cert_users)
+        [[ -z $result ]]
+    done
+    printf 'tls: {enabled: [invalid-yaml-fixture\n' >"$AGH_CONF"
+    if agh_cert_users >"$box/message" 2>&1; then exit 1; fi
+    [[ $(<"$box/message") != *invalid-yaml-fixture* ]]
+    python3() { command python3 -S "$@"; }
+    if agh_cert_users "$original" >"$box/message" 2>&1; then exit 1; fi
+    grep -q python3-yaml "$box/message"
+    agh_cert_users "$box/absent.yaml"
+)
+echo 'PASS 受管证书按 YAML 语义识别，实际 TLS 故障、解析失败或缺少解析器均不误报通过'
 rm "$AGH_CONF"
 echo invalid >"$INITIAL_FILE"
 if agh_new_config >"$box/output" 2>&1; then exit 1; fi
@@ -248,7 +287,7 @@ echo 'PASS 无初装文件补装时自动生成口令，缺失域名时仅解析
 # 模拟每个查询超时的时间和最后一轮服务才就绪的情况。不执行真实等待或联网。
 (
     light_agh_check() { :; }
-    light_agh_tool() { printf 'only\napp.example\nexample.com\n'; }
+    light_agh_tool() { printf 'only\tapp.example\texample.com\n'; }
     light_installed() { return 1; }
     agh_uptime_cs() { echo "$ticks"; }
     sleep() { ticks=$((ticks+100*$1)); }

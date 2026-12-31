@@ -31,6 +31,10 @@ render_outbound >"$CONF/z_direct_outbound.json"
 echo "$PUB" >"$CONF/pubkey.txt"
 render_site >"$SITE"
 echo "$DOMAIN" >"$CERT_DIR/.acme/active"
+# 这里模拟已接管且计划正常的证书，开关文件与下方 daily_load 替身保持一致。
+daily_none
+DAILY_ACME=true
+daily_json >"$STATE_DIR/daily.json"
 printf 'tls:\n  enabled: false\n  server_name: ""\n' >"$AGH_CONF"
 touch "$ACME" "$AGH_BIN" "$BARK_BIN" "$AGH_UNIT" "$BARK_UNIT" "$BARK_SITE" "$NG_MAIN" "$UNIT" "$XRAY"
 chmod 700 "$ACME" "$AGH_BIN" "$XRAY" "$BARK_BIN"

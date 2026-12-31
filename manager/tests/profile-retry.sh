@@ -108,11 +108,32 @@ echo '{"mode":"light","server_ip":"192.0.2.3","reality_target":"test.example"}' 
     code=0
     run_install health >"$box/out" 2>&1 || code=$?
     [[ $code == 43 && -e $pending ]]
+    # 提交后的初装记录独立存在。不能把尚未续装的参数当作可编辑配置。
+    [[ ! -e $STATE_DIR/config.pending-apply ]]
+    cp "$settings" "$box/light-before"
+    load_config
+    DOMAIN_STRATEGY=UseIPv4
+    declare -A OVERVIEW=([mode]=light)
+    [[ $(overview_pending) == *初装未完成* ]]
+    for operation in edit repair preview switch; do
+        case $operation in
+            edit) cmd=(apply_changes 0 0) ;;
+            repair) cmd=(apply_changes 1 0) ;;
+            preview) cmd=(preview_config) ;;
+            switch) cmd=(mode_switch) ;;
+        esac
+        if ("${cmd[@]}") >"$box/out" 2>&1; then exit 1; fi
+        grep -q '初装未完成' "$box/out"
+        cmp "$box/light-before" "$settings"
+        [[ -s $pending ]]
+    done
 )
 rm "$INITIAL_FILE"
 : >"$box/results"
 run_install retry >"$box/out" 2>&1
 [[ ! -e $pending && $(<"$box/results") == 'fw existing' && $(<"$STATE_DIR/daily.json") == off ]]
+if initial_pending; then exit 1; fi
+echo 'PASS 仅剩初装进度时概览提示续装，阻止参数变更、修复和切换，原计划仍能继续'
 echo 'PASS 轻量续装不擅自启用维护、防护、调优和 UFW'
 (
     rm -f "$settings"

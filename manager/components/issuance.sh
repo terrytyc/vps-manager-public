@@ -259,7 +259,7 @@ check_acme() (
         if [[ ${UI_VIEW:-0} == 1 ]]; then ui_row 续期窗口 "$when" '北京时间 · 当前记录'
         else log "ACME 计划续期时间（北京时间） $when"; fi
     fi
-    if ! daily_load; then die '维护设置异常'; fi
+    if ! daily_load acme; then die '维护设置异常'; fi
     if [[ $DAILY_ACME == false ]]; then
         log '提示 已关闭 ACME 自动续期，请手动维护证书或用 5 → 3 → 7 开启。'
     elif [[ ${1-} != passive ]]; then acme_schedule || die '统一维护计划或 cron 异常，请在 5 → 3 核对'
@@ -267,7 +267,7 @@ check_acme() (
     fi
     systemctl is-active --quiet nginx || die "Nginx 未运行"
     ng=$(nginx_cert_users)
-    agh=$(agh_cert_users)
+    agh=$(agh_cert_users) || die '无法核验 AdGuard Home 证书配置'
     if [[ $ng != @nginx* ]] && { [[ -e $BARK_SITE || -L $BARK_SITE ]] || ! retained_http_only; }; then
         die "Nginx 未引用当前证书路径"
     fi

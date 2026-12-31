@@ -21,40 +21,46 @@ light_agh_check() {
 }
 # 只探测经 YAML 校验的本机端点。安装和恢复可传入尚未发布的管理参数。
 light_agh_probe() {
-    local settings=$1 plan DOMAIN attempt tries=1 rejected warning passed
+    local settings=$1 plan
     local -a probes
     light_agh_check "$AGH_CONF" || return 1
-    plan=$(light_agh_tool "$settings" probe) || return 1
-    mapfile -t probes <<<"$plan"
-    ((${#probes[@]} >= 2)) || return 1
-    if [[ ${2:-} == wait ]]; then tries=10; fi
+    plan=$(light_agh_tool "$settings" probe "${2:-}") || return 1
+    while IFS=$'\t' read -r -a probes; do
+        ((${#probes[@]} >= 2)) || return 1
+        light_agh_probe_group "${2:-}" "${probes[@]}" || return 1
+    done <<<"$plan"
+}
+light_agh_probe_group() {
+    local mode=$1 kind=$2 DOMAIN attempt tries=1 rejected warning passed
+    shift 2
+    if [[ $mode == wait ]]; then tries=10; fi
     for ((attempt=0; attempt<tries; attempt++)); do
         rejected=0 passed=0
-        for DOMAIN in "${probes[@]:1}"; do
+        for DOMAIN in "$@"; do
             agh_wait_remaining || break 2
             if agh_health light 2>/dev/null; then
                 # 具体分流域名必须逐一成功，不能用另一个域名的应答代替。
                 passed=$((passed+1))
-                if [[ ${probes[0]} != explicit ]]; then break; fi
+                if [[ $kind != explicit ]]; then break; fi
             elif [[ $? == 2 ]]; then
-                if [[ ${probes[0]} == explicit ]]; then
+                if [[ $kind == explicit ]]; then
                     log '本机 DNS 未给分流域名返回可用 IPv4 地址，请核对域名和过滤规则。'
                     return 1
                 fi
                 rejected=$((rejected+1))
-            elif [[ ${probes[0]} == explicit ]]; then break; fi
+            elif [[ $kind == explicit ]]; then break; fi
         done
         # 规则表达式和后缀没有具体查询名，探测成功也只能说明本机 DNS 有应答。
-        if [[ ${probes[0]} == rule ]] && ((passed || rejected == ${#probes[@]} - 1)); then
+        if [[ $kind == rule ]] && ((passed || rejected == $#)); then
             warning='本机 DNS 已应答，未验证实际分流规则，请核对规则对应的域名。'
-            if [[ ${2:-} == patrol ]]; then printf '提示 %s\n' "$warning"
+            if [[ $mode == patrol ]]; then printf '提示 %s\n' "$warning"
             else ui_warn "$warning"; fi
             return 0
         fi
-        if [[ ${probes[0]} == explicit ]]; then
-            if ((passed == ${#probes[@]} - 1)); then return 0; fi
+        if [[ $kind == explicit ]]; then
+            if ((passed == $#)); then return 0; fi
         elif ((passed)); then return 0; fi
-        if ((rejected == ${#probes[@]} - 1)); then
+        if ((rejected == $#)); then
             log '本机 DNS 已应答，但未返回可用 IPv4 地址，请核对域名和过滤规则。'
             return 1
         fi
