@@ -121,7 +121,7 @@ def available():
         else: ok=all(os.path.lexists(root/n) for n in required[c])
         if ok:ret.append(c)
     return ret
-def scan(home,c):
+def scan(home,c,only=None):
     def walk(p):
         name=str(p.relative_to(home))
         if exclude(c,name):return
@@ -137,7 +137,9 @@ def scan(home,c):
         yield name,typ,mode,to
         if typ=='d':
             for child in sorted(p.iterdir()): yield from walk(child)
+    if only is not None:need(only in monitored(c))
     for n in monitored(c):
+        if only is not None and n!=only:continue
         p=home/n
         parents(p.parent)
         if os.path.lexists(p): yield from walk(p)
@@ -173,9 +175,9 @@ def bark_state(home):
         sha=hashlib.sha256(buf)
         for block in iter(lambda:f.read(1024*1024),b''):sha.update(block)
     return digest([sha.hexdigest(),stat.S_IMODE(db.stat().st_mode),stat.S_IMODE(db.parent.stat().st_mode)])
-def record(home,c,tar=None):
+def record(home,c,tar=None,only=None):
     rows=[]
-    for n,t,m,l in scan(home,c):
+    for n,t,m,l in scan(home,c,only):
         p=home/n
         if t=='f':
             before=p.stat()
@@ -767,7 +769,7 @@ def capture(kind,note,sysinfo,selected,residual=False):
     finally:
         if tmp.exists():shutil.rmtree(tmp)
 def comparison(d,cs,sysinfo,source):
-    state={}; diff={}; policy_change=None; network={}
+    state={}; diff={}; policy_change=None; network={}; db=None
     light=d['parts']['xray'].get('mode')=='light' if 'xray' in cs else light_managed()
     need(not light or set(cs)<=set(light_parts),'轻量 Xray 不可与网站、证书或 Bark 组合恢复')
     for c in cs:
@@ -777,8 +779,9 @@ def comparison(d,cs,sysinfo,source):
         changed=[n for n in monitored(c) if x['roots'].get(n)!=current.get(n)]
         if x.get('partial')=='data':
             changed=[n for n in changed if not n.startswith('etc/systemd/system/')]
-        if c=='bark' and trees[c][0] in changed and x.get('db_state') and bark_state(root)==x['db_state']:
-            changed.remove(trees[c][0])
+        if c=='bark' and (op=='preview' or trees[c][0] in changed):
+            db=bark_state(root)
+            if db and db==x.get('db_state') and trees[c][0] in changed:changed.remove(trees[c][0])
         if c=='system':
             # The absence of protection settings in older archives is not an uninstall request.
             security_path='etc/xray/manager/security.json'
@@ -797,12 +800,20 @@ def comparison(d,cs,sysinfo,source):
                 policy_change={'before':current_info['policy'],'after':saved['policy']}
                 changed.append('@policy')
         if changed:diff[c]=changed
-    return dict(selected=cs,diff=diff,version=digest([d,state]),source=source,policy_change=policy_change,network=network,
+    plan=dict(selected=cs,diff=diff,version=digest([d,state]),source=source,policy_change=policy_change,network=network,
                 mode='light' if light else 'full',
                 system_files='system' in cs and bool(d['parts']['system']['roots']),
                 partial=[c for c in cs if d['parts'][c].get('partial')],
                 time=d['parts'].get('system',{}).get('system',{}).get('time','none'))
-def swap_dirs(a,b):
+    # 回退后重新启动 Bark 会写一笔空事务。仅重新预览时允许此差异，发布仍核对原始字节。
+    if db and op=='preview':
+        state['bark'][trees['bark'][0]]=db
+        plan['retry_version']=digest([d,state])
+    return plan
+def swap_paths(a,b):
+    # 每个暂存区和目标都在同一目录下。新增、移除和替换均可用相同操作撤回。
+    if not os.path.lexists(a):b.rename(a);return
+    if not os.path.lexists(b):a.rename(b);return
     libc=ctypes.CDLL(None,use_errno=True)
     if libc.renameat2(-100,os.fsencode(a),-100,os.fsencode(b),2):
         err=ctypes.get_errno()
@@ -830,7 +841,7 @@ def rights(c,n,target):
             need(regular(p))
             if os.environ.get('CB_XRAY_REMOVED')!='1':shutil.chown(p,group='xray')
 def publish(d,home,plan,seed=False,retain=False):
-    pending=[]; work=[]
+    pending=[]; work=set(); applied=[]
     try:
         for c,nodes in plan['diff'].items():
             for n in nodes:
@@ -842,7 +853,7 @@ def publish(d,home,plan,seed=False,retain=False):
                 dst=root/n
                 ensure_parent(dst.parent)
                 box=P(tempfile.mkdtemp(dir=dst.parent,prefix='.component-'))
-                work.append(box)
+                work.add(box)
                 obj=box/'new'
                 if src.exists():
                     if src.is_dir():
@@ -857,21 +868,35 @@ def publish(d,home,plan,seed=False,retain=False):
                                     else:shutil.copy2(old,new)
                     else:shutil.copy2(src,obj)
                     if not base:rights(c,n,obj)
-                pending.append((dst,obj))
-        for dst,obj in pending:
-            if not obj.exists():dst.rename(obj)
-            elif dst.is_dir():swap_dirs(obj,dst)
-            else:os.replace(obj,dst)
+                pending.append((c,n,dst,obj))
+        change=plan['policy_change']
+        if change:
+            box=P(tempfile.mkdtemp(dir=store,prefix='.component-'))
+            work.add(box)
+            atom(box/'new',check_policy(change['after']))
+            pending.append(('system','@policy',policy,box/'new'))
+        for c,n,dst,obj in pending:
+            if n=='@policy':need(read_policy()==change['before'],'备份策略已变化，请重新预览')
+            swap_paths(obj,dst)
+            applied.append((c,n,dst,obj))
         for c,changed in plan['diff'].items():
             actual=groups(record(root,c))
             need(all(actual.get(n)==d['parts'][c]['roots'].get(n) for n in changed
                      if not (seed and n.startswith('etc/systemd/system/')) and
                      not (retain and n==trees['bark'][0] and regular(root/n/'bark.db'))),names[c]+' 写入后内容不一致')
-        if plan['policy_change']:
-            change=plan['policy_change']
-            need(read_policy()==change['before'],'备份策略已变化，请重新预览')
-            atom(policy,check_policy(change['after']))
-            need(read_policy()==change['after'],'备份策略写入后校验失败')
+        if change:need(read_policy()==change['after'],'备份策略写入后校验失败')
+    except BaseException:
+        # 只回退本轮已发布且内容仍与候选一致的路径。遇到外部变更时留下原件供核对。
+        work.difference_update(obj.parent for _,_,_,obj in applied)
+        for c,n,dst,obj in reversed(applied):
+            try:
+                if n=='@policy':need(regular(policy) and read_policy()==change['after'])
+                else:need(groups(record(root,c,only=n)).get(n)==d['parts'][c]['roots'].get(n))
+                swap_paths(obj,dst)
+                work.add(obj.parent)
+            except (Invalid,OSError,ValueError,RuntimeError):
+                print(f'  未能回退 {dst}，请核对现场及暂存目录 {obj.parent}',file=sys.stderr)
+        raise
     finally:
         for t in work:erase(t)
 retained=root/'etc/xray/manager/uninstalled.json'

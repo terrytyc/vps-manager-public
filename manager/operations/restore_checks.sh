@@ -30,6 +30,8 @@ cb_svc_agh() (
     mkdir -p "$tmp/agh" || exit 1
     # 用副本做配置自检，不让检查程序升级或重写待恢复的 YAML。
     if ! python3 -I -c 'import yaml' >/dev/null 2>&1; then
+        # 新机安装会补齐运行依赖。已有主机必须在发布前具备恢复后的巡检能力。
+        [[ ${6:-} == seed ]] || die '恢复后检查 AdGuard Home 需要系统提供 python3-yaml，未写入配置。'
         yesno '检查 AdGuard Home 配置需要 python3-yaml，临时下载到预览目录？' n || exit 1
         (
             cd "$tmp/agh" || exit 1

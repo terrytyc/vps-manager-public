@@ -97,6 +97,29 @@ echo 'PASS 菜单更新立即返回，不触发命令行和定时更新的 600 �
 )
 echo 'PASS 主机自检与任务历史共用最新结果，区分通知投递失败和回执保存失败'
 (
+    AGH_BIN=$box/agh AGH_UNIT=$box/agh.service BARK_BIN=$box/bark BARK_UNIT=$box/bark.service BARK_SITE=$box/notify.conf
+    systemctl() {
+        case $* in
+            'is-active xray'|'is-active nginx') echo active ;;
+            'is-active AdGuardHome'|'is-active bark-server') echo inactive; return 3 ;;
+            *) return 1 ;;
+        esac
+    }
+    service_paused() { [[ $1 == AdGuardHome && -f $AGH_UNIT ]]; }
+    [[ $(notify_services) == '2 项服务运行中' ]]
+    touch "$AGH_UNIT" "$BARK_SITE"
+    [[ $(notify_services) == 'AdGuard Home 临时停止、Bark 未运行' ]]
+    service_paused() { return 1; }
+    [[ $(notify_services) == 'AdGuard Home 未运行、Bark 未运行' ]]
+    xray_absent_for_apps() { :; }
+    SITE=$box/notify.site NG_MAIN=$box/notify.nginx
+    systemctl() { [[ $1 == is-active ]] || return 1; echo inactive; return 3; }
+    [[ $(notify_services) == 'Nginx 未运行、AdGuard Home 未运行、Bark 未运行' ]]
+    BARK_SITE=$box/absent
+    [[ $(notify_services) == 'AdGuard Home 未运行' ]]
+)
+echo 'PASS 维护通知区分未安装、主动暂停和应运行却停止的可选服务'
+(
     BARK_SERVICE=bark-server
     fixture_group=/system.slice/bark-server.service
     mkdir -p "$box/proc/9881" "$box/cgroup$fixture_group"

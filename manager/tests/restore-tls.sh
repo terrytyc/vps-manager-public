@@ -161,6 +161,12 @@ if grep -Eq 'AdGuardHome|:1029 |stamp .*agh' "$events"; then exit 1; fi
 cb_svc_agh '' "$target" "$target$CERT_DIR" "$tmp/seed" dns.example seed
 [[ -f $tmp/seed/agh-tls && $(<"$tmp/seed/agh-host") == dns.example ]]
 echo 'PASS 仅恢复证书时保留 AGH 停用状态，整机恢复采用恢复点域名'
+(
+    python3() { return 1; }
+    if cb_svc_agh '' "$target" "$target$CERT_DIR" "$tmp/no-yaml" DNS.example >"$box/no-yaml" 2>&1; then exit 1; fi
+    grep -q '需要系统提供 python3-yaml' "$box/no-yaml"
+)
+echo 'PASS 已有主机缺少 YAML 运行依赖时在恢复预检阶段停止'
 
 ports 12443
 fixture dns.example

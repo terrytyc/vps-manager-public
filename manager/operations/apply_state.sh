@@ -98,7 +98,9 @@ config_apply_status() {
     if light_installed; then light=1; fi
     local -A saved=()
     if config_apply_read saved; then steps=$(config_apply_summary saved); else steps='记录异常'; fi
-    if [[ ! -s $STATE_DIR/settings.json || ! -x $XRAY || ( $light == 0 && ! -f $NG_MAIN ) ]] || xray_intentionally_absent; then
+    if initial_pending; then
+        next='请先在 1 → 1 继续初装'
+    elif [[ ! -s $STATE_DIR/settings.json || ! -x $XRAY || ( $light == 0 && ! -f $NG_MAIN ) ]] || xray_intentionally_absent; then
         next='请到 1 → 1 补齐安装'
     elif ((!light)) && DOMAIN=$(jq -er '.DOMAIN | strings | select(length>0)' "$STATE_DIR/settings.json" 2>/dev/null) &&
          cert_temporary; then

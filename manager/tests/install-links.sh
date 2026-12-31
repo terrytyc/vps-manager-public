@@ -4,7 +4,7 @@
 set -Eeuo pipefail
 umask 077
 cd "$(dirname "$0")/.."
-box=$(mktemp -d /tmp/install-links.XXXXXXXX)
+box=$(mktemp -d "${TMPDIR:-/tmp}/install-links.XXXXXXXX")
 trap 'rm -rf -- "$box"' EXIT
 python3 -B build.py -o "$box/panel" >/dev/null
 # shellcheck source=/dev/null
@@ -93,7 +93,7 @@ ensure_xray_cert_access() { :; }
 prepare_web() { if [[ $test_case == *publishing ]]; then return 1; fi; }
 publish_config() { cp -a "$STAGE/config/." "$CONF/"; }
 eval "$(declare -f health | sed '1s/^health /test_health /')"
-health() { :; }
+health() { echo "$P_VIS $(<"$base/pid")" >>"$base/health"; }
 firewall_sync() { event "ufw ${1:-existing}"; [[ $test_case != *ufw-failure ]]; }
 cert_ready() { :; }
 stage_services() { cp "$UNIT" "$STAGE/unit"; }
@@ -209,13 +209,17 @@ for scenario in combined unchanged stopped start; do
     [[ $result == 0 && $(<"$XRAY") == new && ! -e $pending ]]
     effects=$(grep -E 'xray$|nginx$|replace-web' "$events" || :)
     case $scenario in
-        combined) [[ $effects == $'replace-web\nrestart xray\nreload nginx' ]] ;;
-        unchanged) [[ $effects == 'try-restart xray' ]] ;;
+        combined)
+            [[ $effects == $'replace-web\nrestart xray\nreload nginx' && $(<"$base/health") == '7778 322' ]] ;;
+        unchanged) [[ $effects == 'try-restart xray' && $(<"$base/health") == '7413 322' ]] ;;
         stopped) [[ -z $effects && ! -e $base/running ]] ;;
         start) [[ $effects == 'start xray' ]]; grep -q 按计划启动 "$base/out" ;;
     esac
     echo "PASS 只应用预览的服务动作 $scenario"
 done
+run_case nginx-only-combined
+[[ $result == 0 && $(<"$XRAY") == old && $(<"$base/health") == '7778 322' ]]
+echo 'PASS 仅重装 Nginx 并更换代理端口时，待新 Xray 进程启动后再检查监听'
 for scenario in same-restart-failure same-geo-restart-failure same-stuck; do
     run_case "$scenario"
     [[ $result != 0 && $(<"$XRAY") == old && $(<"$base/pid") == 321 ]]
@@ -403,6 +407,10 @@ done
     set -e
     [[ $result != 0 && $(<"$STATE_DIR/config.pending-apply") == 'v1 0 keep keep existing' ]]
     grep -q 'HTTP 80.*4 → 4 → 1.*1 → 6' "$base/failed"
+    touch "$STATE_DIR/initial.pending.json"
+    hints=$(config_apply_hint 2>&1)
+    [[ $hints == *UFW* && $hints == *'1 → 1'* && $hints != *'1 → 6'* ]]
+    rm "$STATE_DIR/initial.pending.json"
     if (repair_config) >"$base/nocert" 2>&1; then exit 1; fi
     grep -q '4 → 4 → 1' "$base/nocert"
     begin_edit

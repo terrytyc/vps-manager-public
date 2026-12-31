@@ -99,7 +99,30 @@ sed -i 's/53335/15353/' "$AGH_CONF"
 DNS_JSON='{"servers":[{"address":"127.0.0.1","port":15353}]}'
 if dns_agh_preflight planned <<<n >"$box/log" 2>&1; then exit 1; fi
 grep -q 15353 "$box/log"
+(
+    agh_admin_data() { return 1; }
+    if dns_agh_preflight planned <<<n >"$box/log" 2>&1; then exit 1; fi
+    dns_agh_preflight planned <<<y >"$box/log" 2>&1
+)
 echo 'PASS 草稿按启用条目、分流回退、备用 DNS 和实际 AdGuard Home 端口判断'
+
+(
+    DNS_JSON='{"disableFallback":true,"servers":[{"address":"::1","port":5353},"https://dns.example/path?hidden=1",
+        {"address":"tcp+local://127.0.0.1","port":15353},{"address":"https://[::1]:8443/dns","port":9953}]}'
+    original_dns=$DNS_JSON
+    dns_menu <<<$'5\n0' >"$box/log" 2>&1
+    [[ $DNS_JSON == "$original_dns" ]]
+    grep -q '全局关闭' "$box/log"
+    grep -Fq '[::1]:5353' "$box/log"
+    grep -Fq 'tcp+local://127.0.0.1:15353' "$box/log"
+    grep -Fq 'https://[::1]:8443/…' "$box/log"
+    grep -Fq 'https://dns.example/…' "$box/log"
+    if grep -Eq 'hidden|9953' "$box/log"; then exit 1; fi
+    DNS_JSON=$(dns_default)
+    dns_menu <<<5 >"$box/log" 2>&1
+    jq -e '.disableFallbackIfMatch and (has("disableFallback")|not)' <<<"$DNS_JSON" >/dev/null
+)
+echo 'PASS DNS 全局关闭时不改写局部回退，普通模式仍可切换，IPv6 端口与私有 URL 显示正确'
 
 fixture_defaults
 save_state "$STATE_DIR/settings.json"
@@ -123,11 +146,16 @@ echo 'PASS 三个入口按当前菜单编号修改，每次显示只读一次，
     : >"$events"
     web_menu <<<"$WEB_DIR/index.html" >"$box/log" 2>&1
     [[ ! -s $events ]]
+    cb_before() { echo newer >"$WEB_DIR/index.html"; }
+    if (web_menu <<<"$box/page"$'\ny') >"$box/log" 2>&1; then exit 1; fi
+    [[ $(<"$WEB_DIR/index.html") == newer ]]
+    grep -q '首页已变化' "$box/log"
+    : >"$events"
     ln -sf "$box/page" "$WEB_DIR/index.html"
     if (web_menu <<<"$box/page"$'\ny') >"$box/log" 2>&1; then exit 1; fi
     [[ ! -s $events && -L $WEB_DIR/index.html ]]
 )
-echo 'PASS 首页按确认时的快照发布，内容相同跳过，软链接目标拒绝写入'
+echo 'PASS 首页按确认时的快照发布，内容相同跳过，目标发生变化或为软链接时停止'
 render_dns >"$CONF/11_dns.json"
 P_VIS=7778
 config_policy=自定义参数 has_saved=1 has_jobs=1 with_jobs=0 with_fw=0 with_tuning=0
@@ -158,11 +186,13 @@ cb_before_setup() { event backup; }
 begin_edit
 (
     plan_want[4]=0
-    DNS_JSON='{"servers":[{"address":"127.0.0.1","port":15353}]}'
+    DNS_JSON='{"disableFallback":true,"servers":[{"address":"tcp+local://127.0.0.1","port":15353}]}'
     # shellcheck disable=SC2317
     uninstall_menu() { [[ $1 == --preview ]]; }
     : >"$events"
     install_review <<<n >"$box/log" 2>&1
+    grep -Fq 'tcp+local://127.0.0.1:15353' "$box/log"
+    grep -q '开启 → 全局关闭' "$box/log"
     grep -q '全部依赖本机 AdGuard Home' "$box/log"
     [[ $(<"$events") == $'render\nplan' && ${finished:-} == 0 ]]
 )

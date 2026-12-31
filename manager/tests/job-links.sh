@@ -469,6 +469,14 @@ echo 'PASS removed Xray has no stale listeners and does not hide Nginx, certific
         fake_plan false true 03:15
     )
     echo 'PASS 计划、cron 或组件异常时任务详情保留非零退出码，开关丢失或损坏仍可从菜单查看历史'
+    # cron 已派发任务，脚本开始读取计划前最后一个项目刚好被关闭。
+    daily_none
+    daily_json >"$STATE_DIR/daily.json"
+    : >"$tab"
+    run_daily normal 0
+    [[ ! -s $events && ! -s $box/notice ]]
+    echo 'PASS 每日维护已关闭时，迟到的定时任务不触发备份、更新、巡检或通知'
+    fake_plan false true 03:15
     echo '北京时间 2026-12-17 03:15:03  成功  上次维护' >"$saved"
     touch -d '1 minute ago' "$saved"
     exec 7>"$lock"; command flock 7

@@ -449,7 +449,7 @@ agh_fallback_domain() {
     if [[ -z $DOMAIN && $retained == 0 ]]; then DOMAIN=$(site_cert_domain 2>/dev/null) || DOMAIN=''; fi
     printf '%s\n' "$DOMAIN"
 }
-# 只提取 AdGuard Home 自身写出的固定字段。未知的格式保留给程序校验，不回显原始配置。
+# 与证书校验共用 YAML 语义，只显示管理所需的字段。
 agh_admin_data() {
     local fallback=''
     case $1 in
@@ -457,7 +457,7 @@ agh_admin_data() {
     esac
     # 仅供 DNS 解析测试。不能把探测用域名作为管理面板地址。
     if [[ $1 == domain && -z $fallback ]]; then fallback=example.com; fi
-    python3 - "$AGH_CONF" "$1" "$fallback" <<'PY'
+    python3 -IB - "$AGH_CONF" "$1" "$fallback" <<'PY'
 @@file tools/agh_admin_data.py
 PY
 }

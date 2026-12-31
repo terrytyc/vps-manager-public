@@ -310,7 +310,8 @@ cb_pending_save() {
     if ! jq -n --arg phase "$phase" --arg source "$origin" --arg changed "$cb_diff" --arg op "$operation" \
         --arg bark "$retained_db" --arg mix "${mix_spec:-}" --arg resume "${resume[*]}" --slurpfile plan "$tmp/plan.json" \
         --argjson guard "${guard_dirty:-0}" --argjson defer "${defer_prune:-0}" --argjson params "$(jq -Rn '[inputs | select(length>0)]' <"$tmp/sys-values")" --args \
-        '{phase:$phase,source:$source,selected:$plan[0].selected,changed:$changed,op:$op,params:$params,prior:$plan[0].version,bark:$bark,
+        '{phase:$phase,source:$source,selected:$plan[0].selected,changed:$changed,op:$op,params:$params,
+          prior:($plan[0].retry_version // $plan[0].version),bark:$bark,
           services:($ARGS.positional|map(split("=")|{key:.[0],value:.[1]})|from_entries)}
           + (if $guard==1 then {guard:1} else {} end)
           + (if $defer==1 then {defer_prune:true} else {} end)

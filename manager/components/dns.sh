@@ -66,7 +66,13 @@ dns_agh_preflight() {
             dns=$(render_dns | jq -ce '.dns') || die '无法核对 Xray DNS 草稿，请检查分流设置。'
         fi
     fi
-    if [[ -s ${AGH_CONF:-} ]] && endpoint=$(agh_admin_data endpoint 2>/dev/null); then port=${endpoint##* }; fi
+    if [[ -s ${AGH_CONF:-} ]]; then
+        if ! endpoint=$(agh_admin_data endpoint); then
+            yesno '无法核对 AdGuard Home 监听端口，确认 Xray 解析不受影响并继续？' n
+            return
+        fi
+        port=${endpoint##* }
+    fi
     impact=$(dns_agh_impact "$dns" "$port" "$profile") || impact=unknown
     case $impact in
         only)
@@ -170,6 +176,26 @@ dns_edit() {
     if [[ $DNS_JSON == "$initial" ]]; then ui_feedback '该项无变化。'; fi
 }
 
+# 列表、服务端详情和变更预览共用同一套显示规则，不展示私有 URL 参数。
+DNS_VIEW_JQ='
+    def dns_fallback:
+        if .disableFallback then "全局关闭"
+        elif .disableFallbackIfMatch then "关闭" else "开启" end;
+    def dns_entry:
+        (if type=="string" then {address:.} else . end) |
+        (if .enabled==false then "停用" else "启用" end) as $state |
+        (if ((.domains // [])|length)>0 then (.domains|join(",")) else "通用" end) as $rule |
+        (if (.address|contains("://")) then
+            (.address | capture("^(?<scheme>[^:]+://)(?<host>[^/?#]*)(?<tail>.*)$")) as $url |
+            ($url.host | split("@")[-1]) as $host |
+            $url.scheme + $host +
+            (if .port and ($host|test(":[0-9]+$")|not) then ":" + (.port|tostring) else "" end) +
+            (if $url.tail!="" then "/…" else "" end)
+         elif .port then
+            (if (.address|contains(":")) then "["+.address+"]" else .address end) + ":" + (.port|tostring)
+         else .address end) as $address |
+        [$state, $rule, $address];
+'
 dns_show() {
     local number state rule address heading=状态
     local -a rules=()
@@ -179,16 +205,8 @@ dns_show() {
             if [[ $state == 启用 ]]; then state='启用 → 停用'; else state='停用 → 启用'; fi
         fi
         rules+=("$number" "$state" "$rule" "$address")
-    done < <(jq -r '
-        .servers | to_entries[] | (.key+1) as $n |
-        .value | if type=="string" then {address:.} else . end |
-        (if ((.domains // [])|length)>0 then (.domains|join(",")) else "通用" end) as $rule |
-        (.address | if contains("://") then
-            (split("://") | .[0]+"://"+(.[1]|split("/")[0]|split("?")[0]|split("#")[0]|split("@")[-1])) +
-            (if test("://[^/]*[/#?]") then "/…" else "" end)
-         else . end) as $address |
-        [$n, (if .enabled==false then "停用" else "启用" end), $rule,
-         ($address + (if .port then ":" + (.port|tostring) else "" end))] | @tsv
+    done < <(jq -r "$DNS_VIEW_JQ"'
+        .servers | to_entries[] | [(.key+1)] + (.value | dns_entry) | @tsv
     ' <<<"$DNS_JSON")
     if ((${#rules[@]})); then ui_table 4 编号 "$heading" 规则 解析地址 "${rules[@]}"; fi
 }
@@ -239,14 +257,17 @@ dns_menu() {
             next_strategy=ForceIPv4
             note='无 IPv4 时  系统解析 → 终止连接'
         fi
-        fallback=$(jq -r '.disableFallbackIfMatch | not' <<<"$DNS_JSON")
+        read -r n fallback < <(jq -r "$DNS_VIEW_JQ"'[(.servers|length), dns_fallback] | @tsv' <<<"$DNS_JSON")
         dns_show toggle
-        n=$(jq '.servers|length' <<<"$DNS_JSON")
         printf '\n'
         ui_options 1 '添加通用 DNS' 2 '添加分流规则或预设'
         ui_options 3 '修改条目' 4 '切换条目状态'
-        ui_options 5 "$(ui_toggle '普通 DNS 回退' "$fallback")"
-        ui_nav_line '' '     仅影响命中分流规则的域名'
+        if [[ $fallback == 全局关闭 ]]; then
+            ui_nav_line '' '普通 DNS 回退  全局关闭（disableFallback）'
+        else
+            ui_options 5 "$(ui_toggle '普通 DNS 回退' "$fallback")"
+            ui_nav_line '' '     仅影响命中分流规则的域名'
+        fi
         ui_options 6 "出站策略  $DOMAIN_STRATEGY → $next_strategy"
         ui_nav_line '' "     $note"
         if ((batch)); then ui_options 7 '删除条目'
@@ -272,7 +293,8 @@ dns_menu() {
             2) dns_edit "$n" custom ;;
             3|4|7) dns_modify_row "$op" "$n" ;;
             8) if ((!batch)); then batch=1; else log '无效选项'; fi ;;
-            5) DNS_JSON=$(jq -cs '.[0] as $saved | .[1] | .disableFallbackIfMatch |= not |
+            5) if [[ $fallback == 全局关闭 ]]; then ui_feedback '已全局关闭 DNS 回退，无法单独切换分流回退。'; continue; fi
+               DNS_JSON=$(jq -cs '.[0] as $saved | .[1] | .disableFallbackIfMatch |= not |
                    if .disableFallbackIfMatch or ($saved|has("disableFallbackIfMatch"))
                    then . else del(.disableFallbackIfMatch) end' <<<"$original $DNS_JSON") ;;
             6) DOMAIN_STRATEGY=$next_strategy ;;

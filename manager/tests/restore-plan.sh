@@ -36,6 +36,60 @@ if cb_engine policy-write "$next" 2>"$box/log"; then exit 1; fi
 [[ $(cb_policy) == "$policy" ]]
 cb_engine policy-write "$next" "$policy"
 echo 'PASS 策略写入拒绝缺失、空值、格式错误或已变化的旧策略'
+(
+    # 发布最后一项时模拟磁盘写入失败。已有目录、文件、新增和删除都要回到预览前。
+    live=$box/cutover
+    db=$live/var/lib/bark-server/bark.db unit=$live/etc/systemd/system/bark-server.service
+    notify=$live$STATE_DIR/notify.json flags=$live$STATE_DIR/daily.json
+    store=$live/root/bak/components
+    mkdir -p "${db%/*}" "${unit%/*}" "$live$STATE_DIR" "$box/plan"
+    echo archive >"$db"; echo archive >"$unit"
+    daily_none; daily_json >"$flags"
+    cb_engine policy-write "$next" "$policy"
+    info='{"time":"off","ufw":[]}'
+    point=$(cb_engine save manual '' "$info" bark system)
+    echo current >"$db"; echo current >"$unit"; echo current >"$notify"
+    rm "$flags" "$store/policy.json"
+    cb_xray_removed() { return 1; }
+    args=("$point" "$box/plan" '{"time":"none","ufw":[]}' bark system)
+    cb_engine preview "${args[@]}" >/dev/null
+    for fault in failure changed linked; do (
+        vps_engine() {
+            python3 -IB - "${@:2}" "$fault" <<'PY'
+import os, runpy, sys
+from pathlib import Path
+root = Path(sys.argv[1])
+scenario = sys.argv.pop()
+def fault(event, args):
+    if event == "os.rename" and args[1] == str(root / "root/bak/components/policy.json"):
+        assert (root / "var/lib/bark-server/bark.db").read_text().strip() == "archive"
+        unit = root / "etc/systemd/system/bark-server.service"
+        if scenario == "changed": unit.write_text("external")
+        if scenario == "linked": os.link(unit, root / "external")
+        print("fault-injected", file=sys.stderr)
+        raise OSError("synthetic write failure")
+sys.addaudithook(fault)
+runpy.run_path("tools/cb_storage.py", run_name="__main__")
+PY
+        }
+        if cb_engine apply "${args[@]}" 2>"$box/fault"; then exit 1; fi
+        grep -q fault-injected "$box/fault"
+        [[ $(<"$db") == current && $(<"$notify") == current && ! -e $flags && ! -e $store/policy.json ]]
+        if [[ $fault != failure ]]; then
+            grep -Fq "未能回退 $unit" "$box/fault"
+            original=("${unit%/*}"/.component-*/new)
+            if [[ $fault == linked ]]; then [[ $unit -ef $live/external ]]; rm "$live/external"
+            else [[ $(<"$unit") == external ]]; fi
+            [[ $(<"${original[0]}") == current ]]
+            mv "${original[0]}" "$unit"
+            rmdir "${original[0]%/*}"
+        fi
+        [[ $(<"$unit") == current && -z $(find "$live" -name '.component-*' -print -quit) ]]
+    ); done
+    cb_engine apply "${args[@]}"
+    [[ $(<"$db") == archive && $(<"$unit") == archive && ! -e $notify && -s $flags && $(cb_policy) == "$next" ]]
+    echo 'PASS 多项恢复发布失败后回退原文件和目录，保留原计划可重试'
+)
 daily_os_only
 daily_json >"$flags"
 daily_render 03:15 >"$box/tab"
@@ -71,6 +125,63 @@ good=$(save system)
         esac
     }
     fault=ok
+    (
+        # 合成两份合法的 Bolt 元页。仅变更事务号和校验值，模拟回退后重启 Bark。
+        live=$box/bark-retry BARK_SERVICE=bark-server
+        db=$live$BARK_DATA/bark.db
+        mkdir -p "${db%/*}" "$live${BARK_UNIT%/*}" "$box/raw-plan"
+        echo unit >"$live$BARK_UNIT"; echo archive >"$db"
+        point=$(cb_capture manual retry bark)
+        progress=$live/root/bak/components/.restore-$point.json
+        bolt() {
+            python3 -IB - "$db" "$1" <<'PY'
+import struct, sys
+from pathlib import Path
+data = bytearray(8192)
+for i in range(2):
+    p = 4096*i
+    struct.pack_into('<QHHIIII', data, p, i, 4, 0, 0, 0xed0cdaed, 2, 4096)
+    struct.pack_into('<Q', data, p+64, 3 if i else int(sys.argv[2]))
+    checksum = 14695981039346656037
+    for b in data[p+16:p+72]:
+        checksum = ((checksum ^ b)*1099511628211) & ((1 << 64)-1)
+    struct.pack_into('<Q', data, p+72, checksum)
+Path(sys.argv[1]).write_bytes(data)
+PY
+        }
+        stat() {
+            if [[ $* == "-c %a:%u $progress" ]]; then command stat -c '%a:0' "$progress"
+            else command stat "$@"; fi
+        }
+        cb_before() { :; }
+        cb_quiesce() { return 1; }
+        cb_xray_removed() { return 1; }
+        yesno() { :; }
+        interrupted() {
+            if cb_restore "$point" bark >"$box/log" 2>&1; then exit 1; fi
+            grep -q '暂停写入失败' "$box/log"
+        }
+        bolt 2
+        args=("$point" "$box/raw-plan" "$(cb_sysinfo bark)" bark)
+        cb_engine preview "${args[@]}" >/dev/null
+        interrupted
+        # 旧版记录仅存原始字节摘要。原件不变时仍可重试。
+        jq --slurpfile old "$box/raw-plan/plan.json" '.prior=$old[0].version' "$progress" >"$box/old"
+        mv "$box/old" "$progress"
+        interrupted
+        grep -q '重新生成恢复计划' "$box/log"
+        bolt 4
+        for op in recheck apply; do
+            if cb_engine "$op" "${args[@]}" 2>"$box/log"; then exit 1; fi
+            grep -q '请重新预览' "$box/log"
+        done
+        interrupted
+        grep -q '重新生成恢复计划' "$box/log"
+        echo actual-change >>"$db"
+        if cb_restore "$point" bark >"$box/log" 2>&1; then exit 1; fi
+        grep -q '文件再次变更' "$box/log"
+        echo 'PASS 回退重试兼容旧记录和 Bark 空事务，发布前仍逐字节复核，真实变更拒绝重试'
+    )
     cb_restore "$good" system >"$box/log" 2>&1
     grep -q '无需恢复' "$box/log"
     fault=stopped

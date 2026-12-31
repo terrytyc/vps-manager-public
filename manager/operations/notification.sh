@@ -247,7 +247,16 @@ notify_services() {
         case $svc in xray) name=Xray ;; nginx) name=Nginx ;; AdGuardHome) name='AdGuard Home' ;; bark-server) name=Bark ;; esac
         case $state in
             active) running=$((running+1)); continue ;;
-            inactive) state=未运行 ;; failed) state=运行失败 ;; activating) state=启动中 ;;
+            inactive)
+                # 可选服务沿用巡检依据。清单或反代仍要求的后端缺失时继续告警。
+                case $svc in
+                    xray) if xray_absent_for_apps; then continue; fi ;;
+                    nginx) if ! retained_nginx && xray_absent_for_apps; then continue; fi ;;
+                    AdGuardHome) patrol_agh_expected || continue ;;
+                    bark-server) if notify_default_skipped; then continue; fi ;;
+                esac
+                if service_paused "$svc"; then state=临时停止; else state=未运行; fi ;;
+            failed) state=运行失败 ;; activating) state=启动中 ;;
             deactivating) state=停止中 ;; reloading) state=重载中 ;; *) state=状态未知 ;;
         esac
         out+="${out:+、}$name $state"

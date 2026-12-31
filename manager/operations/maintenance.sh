@@ -524,6 +524,7 @@ batch_run() (
     for flag in "$DAILY_OS" "$DAILY_AGH" "$DAILY_XRAY" "$DAILY_GEO" "$DAILY_ACME" "$DAILY_BARK"; do
         [[ $flag == true || $flag == false ]] || exit 1
     done
+    if ! daily_enabled; then sent=1; log '  跳过    所有项目已关闭'; exit 0; fi
     if [[ $XM_SOURCE == scheduled ]]; then
         phase=定时备份
         cb_scheduled || batch_add '定时备份失败' 1
@@ -532,7 +533,6 @@ batch_run() (
     if [[ $DAILY_XRAY == true || $DAILY_GEO == true ]]; then phase=核心与规则; batch_xray_files; fi
     if [[ $DAILY_ACME == true ]]; then phase=证书检查; batch_acme; fi
     if [[ $DAILY_BARK == true ]]; then phase=Bark更新; batch_bark; fi
-    if [[ -z $action && -z $details ]]; then sent=1; log '  跳过    所有项目已关闭'; exit 0; fi
     phase=应用更新
     if ((os_pending)) && ! os_job_step '同步磁盘' sync >>"$os_log" 2>&1; then
         os_pending=0

@@ -367,7 +367,8 @@ reinstall_apply() (
     if ((with_bark)); then
         bark_reinstall "$dir/bark-server"
     fi
-    if (( core || web )) && systemctl is-active --quiet xray && systemctl is-active --quiet nginx; then
+    # 合并改配置时，当前参数已是新端口。等 commit_config 应用后再核对监听。
+    if (( (core || web) && !setup && !change )) && systemctl is-active --quiet xray && systemctl is-active --quiet nginx; then
         health || die "请手动核对服务及监听端口"
     fi
     if ((core && running && defer_xray)); then

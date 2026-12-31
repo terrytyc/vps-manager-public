@@ -10,23 +10,23 @@ show_node_settings() {
         ui_row '独立端口' "$(ui_ports)"
         if ((P_REAL)); then ui_row 'XHTTP 路径' "$REAL_PATH"; fi
     else
-    ui_row 域名 "$DOMAIN" 'HTTPS 网站 · 443'
-    ui_title '入口与端口'
-    ui_table 3 协议 共享端口 独立端口 \
-        'REALITY + Vision' 443 "$(ui_port "$P_VIS")" \
-        'REALITY + XHTTP' 443 "$(ui_port "$P_REAL")" \
-        'TLS + XHTTP' 443 "$(ui_port "$P_TLS")"
-    ui_title 'XHTTP · 服务端与客户端均为 auto'
-    ui_table 2 协议 请求路径 REALITY "$REAL_PATH" TLS "$TLS_PATH"
-    local shared=H2 direct=H2
-    if site_h3 "$SITE"; then shared='H2 + H3'; fi
-    if ((P_TLS==0)); then direct=停用
-    elif xray_h3 "$CONF" "$P_TLS"; then direct='H2 + H3'; fi
-    ui_row 'TLS 传输' "共享 $shared" "独立 $direct"
+        ui_row 域名 "$DOMAIN" 'HTTPS 网站 · 443'
+        ui_title '入口与端口'
+        ui_table 3 协议 共享端口 独立端口 \
+            'REALITY + Vision' 443 "$(ui_port "$P_VIS")" \
+            'REALITY + XHTTP' 443 "$(ui_port "$P_REAL")" \
+            'TLS + XHTTP' 443 "$(ui_port "$P_TLS")"
+        ui_title 'XHTTP · 服务端与客户端均为 auto'
+        ui_table 2 协议 请求路径 REALITY "$REAL_PATH" TLS "$TLS_PATH"
+        local shared=H2 direct=H2
+        if site_h3 "$SITE"; then shared='H2 + H3'; fi
+        if ((P_TLS==0)); then direct=停用
+        elif xray_h3 "$CONF" "$P_TLS"; then direct='H2 + H3'; fi
+        ui_row 'TLS 传输' "共享 $shared" "独立 $direct"
     fi
     ui_title 'DNS 与分流'
     ui_row 出站策略 "$DOMAIN_STRATEGY"
-    ui_row '普通 DNS 回退' "$(jq -r 'if .disableFallbackIfMatch then "关闭" else "开启" end' <<<"$DNS_JSON")"
+    ui_row '普通 DNS 回退' "$(jq -r "${DNS_VIEW_JQ}dns_fallback" <<<"$DNS_JSON")"
     dns_show
 }
 edit_identity() {

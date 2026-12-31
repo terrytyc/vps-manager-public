@@ -51,6 +51,12 @@ web_read_path() {
     fi
     printf '%s' "$text"
 }
+web_home_revision() {
+    [[ ! -L $WEB_DIR && ! -L $1 ]] || return 1
+    if [[ ! -e $1 ]]; then printf 'missing'
+    elif [[ -f $1 ]]; then sha256sum <"$1"
+    else return 1; fi
+}
 web_menu() {
     local file='' home=$WEB_DIR/index.html
     require_v2 site
@@ -60,24 +66,21 @@ web_menu() {
     [[ -n $file ]] || return 0
     if [[ $file == -* ]]; then file=./$file; fi
     [[ -f $file && -r $file ]] || die '源文件不可读。'
-    [[ ! -L $WEB_DIR && ! -L $home ]] || die '站点目录或首页是软链接，未写入。'
     # 比较和发布使用同一份快照，确认后不再读取源文件。
     (
-        local snapshot
+        local snapshot revision
         snapshot=$(mktemp "${WORK:-/tmp}/homepage.XXXXXXXX") || exit 1
         trap 'rm -f -- "$snapshot"' EXIT
         cat -- "$file" >"$snapshot" || die '读取源文件失败。'
         LC_ALL=C grep -q '[^[:space:]]' "$snapshot" || die '源文件为空，未替换首页。'
-        if [[ -e $home ]]; then
-            [[ -f $home ]] || die '现有首页不是普通文件。'
-            if cmp -s -- "$snapshot" "$home"; then ui_feedback '页面内容未改变。'; exit 0; fi
-        fi
+        revision=$(web_home_revision "$home") || die '请检查站点目录或首页是否为软链接、非普通文件或不可读。'
+        if [[ $revision != missing ]] && cmp -s -- "$snapshot" "$home"; then ui_feedback '页面内容未改变。'; exit 0; fi
         ui_row '首页文件' "$home ← $file"
         yesno '确认替换首页？无需重载服务。' || { ui_feedback '已取消，首页未替换。'; exit 0; }
         ui_report
         lock_manager
         cb_before edit nginx || die '站点备份失败，未替换首页'
-        [[ ! -L $WEB_DIR && ! -L $home ]] || die '站点目录或首页是软链接，未写入。'
+        [[ $revision == "$(web_home_revision "$home")" ]] || die '首页已变化或无法读取，未替换。请重新确认。'
         xm_install "$snapshot" "$home" 644 || die '首页写入失败。'
         ui_row '站点首页' '已替换' "$home"
     )

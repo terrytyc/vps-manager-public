@@ -149,7 +149,7 @@ uninstall_components() {
             ui_row '保留' 'SSH、应用数据、证书及密钥、ACME 账户和备份'
         fi
         ui_row '防火墙' '仅同步受管端口，保留 SSH 和自定义规则'
-        ui_row '组件备份' '按自动备份策略执行，备份不含程序本体。'
+        ui_row '组件备份' '按自动备份策略执行，恢复时需重新安装服务程序。'
         log '发现其他站点、非受管组件或备份失败时停止。执行中途失败需手动核对。'
         for key in core conf geo cron state; do remove[$key]=1; done
         if ((!light)); then
@@ -185,7 +185,7 @@ uninstall_components() {
             if (( remove[core] || remove[site] || remove[nginx] || remove[bark] )); then
                 ui_row '防火墙' '同步已启用的 UFW 受管端口'
             fi
-            ui_danger "卸载可能中断服务。配置备份不含程序、证书及 ACME 账户，失败需手工处理。"
+            ui_danger '卸载可能中断服务。组件按自动备份策略留存，失败时需手动核对。'
         fi
     fi
     if [[ $phase == menu ]]; then

@@ -22,8 +22,8 @@ ui_prompt() {
 ui_toggle() {
     local label=$1 state=$2 on=${3:-开启} off=${4:-关闭}
     case $state in
-        1|true) printf '%s  %s → %s' "$label" "$on" "$off" ;;
-        0|false) printf '%s  %s → %s' "$label" "$off" "$on" ;;
+        1|true|开启) printf '%s  %s → %s' "$label" "$on" "$off" ;;
+        0|false|关闭) printf '%s  %s → %s' "$label" "$off" "$on" ;;
         *) printf '%s  状态未知' "$label"; return 1 ;;
     esac
 }

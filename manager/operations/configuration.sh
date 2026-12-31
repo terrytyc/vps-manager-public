@@ -43,7 +43,7 @@ describe_changes() {
         fi
     fi
     if [[ -s $current ]]; then
-        jq -r --slurpfile target "$STAGE/settings.json" '
+        jq -r --slurpfile target "$STAGE/settings.json" "$DNS_VIEW_JQ"'
             . as $old | $target[0] as $new |
             ((if $new.MODE=="light" then ["SERVER_IP","DOMAIN","P_VIS","P_REAL","REAL_PATH"]
               else ["DOMAIN","P_VIS","P_REAL","P_TLS","REAL_PATH","TLS_PATH"] end)[] as $k |
@@ -56,23 +56,15 @@ describe_changes() {
             (if .SID!=$new.SID then "ShortID 将变更" else empty end),
             (if .PRIV!=$new.PRIV or .PUB!=$new.PUB then "REALITY 密钥对将变更" else empty end),
             (if .dns!=$new.dns then
-                def entry:
-                    if .==null then "无"
-                    else (if type=="string" then {address:.} else . end) |
-                        (if .enabled==false then "停用 " else "启用 " end) +
-                        (if (.domains // [] | length)>0 then (.domains|join(",")) else "通用" end) +
-                        " " + (.address | if contains("://") then
-                            (split("://") | .[0]+"://"+(.[1]|split("/")[0]|split("?")[0]|split("#")[0]|split("@")[-1])) + "/…"
-                         else . end) +
-                        (if .port then ":"+(.port|tostring) else "" end)
-                    end;
+                def entry: if .==null then "无" else dns_entry|join(" ") end;
                 (range(0; ([.dns.servers,$new.dns.servers] | map(length) | max)) as $i |
                     .dns.servers[$i] as $a | $new.dns.servers[$i] as $b |
                     select($a!=$b) | ($a|entry) as $av | ($b|entry) as $bv |
                     "DNS #\($i+1)  " + (if $av==$bv then $av+"（隐藏参数有变化）" else $av+" → "+$bv end)),
-                (if .dns.disableFallbackIfMatch!=$new.dns.disableFallbackIfMatch then
-                   "普通 DNS 回退  \(if .dns.disableFallbackIfMatch then "关闭" else "开启" end) → \(if $new.dns.disableFallbackIfMatch then "关闭" else "开启" end)",
-                   (if $new.dns.disableFallbackIfMatch then "解析结果  命中规则后，专用 DNS 失败时不再查询普通 DNS。" else "解析结果  命中规则后，专用 DNS 失败时允许查询普通 DNS。" end)
+                ((.dns|dns_fallback) as $before | ($new.dns|dns_fallback) as $after |
+                 if $before!=$after then
+                   "普通 DNS 回退  \($before) → \($after)",
+                   (if $after=="开启" then "解析结果  命中规则后，专用 DNS 失败时允许查询普通 DNS。" else "解析结果  命中规则后，专用 DNS 失败时不再查询普通 DNS。" end)
                 else empty end)
             else empty end)' "$current" | while IFS= read -r diffline; do
             if [[ $diffline == *'  '* ]]; then

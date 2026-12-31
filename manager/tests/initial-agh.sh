@@ -272,7 +272,7 @@ create
     service_display_state() { echo inactive; }
     agh_show_version() { :; }
     python3() {
-        if [[ ${2:-} == "$AGH_CONF" ]]; then printf x >>"$box/reads"; fi
+        if [[ ${3:-} == "$AGH_CONF" ]]; then printf x >>"$box/reads"; fi
         command python3 "$@"
     }
     agh_admin_show 1 >"$box/summary" 2>&1
@@ -283,6 +283,23 @@ printf 'tls:\n  enabled: true\n  port_https: 1029\n  server_name: ""\n' >"$AGH_C
 [[ $(agh_admin_data domain) == example.com ]]
 if agh_admin_data panel >"$box/output" 2>&1; then exit 1; fi
 echo 'PASS 无初装文件补装时自动生成口令，缺失域名时仅解析测试使用示例域名'
+
+cat >"$AGH_CONF" <<'YAML'
+http: {address: "[::1]:3000"}
+dns: {bind_hosts: ["::"], port: 5353, upstream_dns: ["https://dns.example/FixturePath"]}
+tls: {enabled: True, server_name: dns.example, port_https: 1029}
+YAML
+[[ $(agh_admin_data endpoint) == '::1 5353' && $(agh_admin_data domain) == dns.example ]]
+summary=$(agh_admin_data panel)
+[[ $summary == *'[::]:5353'*'DoH dns.example'*'https://dns.example:1029/'*'http://[::1]:3000/'* ]]
+[[ $summary != *FixturePath* ]]
+for config in 'dns: {bind_hosts: [127.0.0.1], port: 53, serve_plain_dns: false}' \
+              'dns: {bind_hosts: [192.0.2.1], port: 53}' 'dns: [FixtureInvalid'; do
+    printf '%s\n' "$config" >"$AGH_CONF"
+    if agh_admin_data endpoint >"$box/out" 2>&1; then exit 1; fi
+    [[ $(<"$box/out") != *FixtureInvalid* && $(<"$box/out") != *Traceback* ]]
+done
+echo 'PASS 行内 YAML 的面板和 DNS 监听与实际配置一致，拒绝已停用、非本机和异常配置'
 
 # 模拟每个查询超时的时间和最后一轮服务才就绪的情况。不执行真实等待或联网。
 (

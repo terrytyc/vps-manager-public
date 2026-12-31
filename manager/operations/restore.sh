@@ -43,7 +43,8 @@ cb_restore() (
             select(.selected==$plan[0].selected and .source==$plan[0].source and
             (.phase=="preparing" or .phase=="services" or .phase=="daily") and
             (.op=="apply" or .op=="seed" or .op=="seed-retained")) |
-            if .phase=="preparing" and .prior==$plan[0].version then "replan"
+            if .phase=="preparing" and (.prior==$plan[0].version or
+                .prior==($plan[0].retry_version // $plan[0].version)) then "replan"
             else select(.changed) | [.phase,.op,(.defer_prune==true),.bark,.changed] | join("|") end' "$tmp/pending") ||
             die '该恢复点有未完成操作，请按上次勾选范围重试。'
         if [[ $summary == replan ]]; then
