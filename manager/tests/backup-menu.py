@@ -16,10 +16,16 @@ INIT = r'''
 set -Eeuo pipefail
 umask 077
 # 临时恢复记录由当前测试用户创建，正式脚本仍要求 root 属主。
-source <(sed -e '/^main "\$@"/d; /^SELF=/d' -e "s/== 600:0 ]]/== 600:$EUID ]]/g" "$1")
+source <(sed -e '/^main "\$@"/d; /^SELF=/d' -e "s/== 600:0 ]]/== 600:$EUID ]]/g" \
+    -e "s|/etc/cron|$PWD/cron|g" "$1")
 WORK=$PWD/work live=$PWD/host
 ui_size
 cb_root(){ printf %s "$live"; }
+crontab(){
+    [[ $* == -l ]] || exit 97
+    echo 'no crontab for root' >&2
+    return 1
+}
 cb_sysinfo(){ printf '%s\n' '{"time":"none","ufw":[]}'; }
 cb_preflight(){ declare -gA CB_SVC=(); declare -ga CB_SVC_PARAMS=(); }
 cb_quiesce(){ [[ ! -e interrupt ]]; }

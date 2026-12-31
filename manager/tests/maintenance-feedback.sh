@@ -9,7 +9,7 @@ trap 'rm -rf -- "$box"' EXIT
 trap 'echo "FAIL maintenance-feedback line $LINENO" >&2' ERR
 python3 -B build.py -o "$box/panel" >/dev/null
 source <(sed -e '/^main "\$@"/d; /^SELF=/d' \
-    -e "s|/root/config_xray.sh|$box/panel|g;s|/root/log|$box/log|g;s|/run/lock|$box/lock|g" \
+    -e "s|/root/config_xray.sh|$box/panel|g;s|/root/log|$box/log|g;s|/run/lock|$box/lock|g;s|/etc/cron|$box/etc/cron|g" \
     -e "s|/proc/\\\$pid/|$box/proc/\\\$pid/|g;s|/sys/fs/cgroup|$box/cgroup|g" "$box/panel")
 WORK=$box STATE_DIR=$box/state CERT_DIR=$box/cert UI_NOTICE=$box/notice
 mkdir -p "$STATE_DIR" "$LOG_LINK_DIR" "$box/lock"
@@ -211,7 +211,12 @@ echo 'PASS Bark 三种通知共用受管服务和监听归属检查，停用、�
     daily_none
     daily_json >"$STATE_DIR/daily.json"
     daily_commit() { if daily_enabled; then return 1; fi; }
-    xm_schedule_time() { return 1; }
+    # 模拟尚无个人任务的 root，保留真实维护计划校验，不读取运行测试的用户任务。
+    crontab() {
+        [[ $* == -l ]] || return 90
+        echo 'no crontab for root' >&2
+        return 1
+    }
     for DAILY_DEFER in 0 1; do
         issue_cert >"$box/result" 2>&1
         check_acme passive >"$box/result" 2>&1
