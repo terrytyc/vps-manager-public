@@ -258,17 +258,39 @@ daily_result_file() {
           $skipped -nt $LOG_LINK_DIR/daily.last.failed ]]; then latest=$skipped; fi
     printf '%s' "$latest"
 }
+# daily.last 先于提交重启写入。只有本轮请求、启动变化和运行内核三者一致，才确认已生效。
+# 仅读本机小文件，保留原始回执和防重复重启标记。旧记录或缺少目标时不推断。
+xm_reboot_applied() {
+    local file=$1 line=$2 marker=$STATE_DIR/reboot.target record target prior boot running
+    [[ $file == "$STATE_DIR/daily.last" && -f $file && ! -L $file &&
+       ! -e $LOG_LINK_DIR/daily.last.failed && ! -e /run/reboot-required &&
+       -f $marker && ! -L $marker && ! $file -nt $marker && ! $STATE_DIR/os.last -nt $file ]] || return 1
+    line=${line%%，巡检 *}
+    line=${line%%，Bark 通知 *}
+    [[ $line == '北京时间 '*'  待应用  '*，准备请求整机重启 ]] || return 1
+    record=$(<"$marker") || return 1
+    [[ $record =~ ^([0-9][A-Za-z0-9.+_~-]{1,120})\ ([a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12})\ submitted$ ]] || return 1
+    target=${BASH_REMATCH[1]} prior=${BASH_REMATCH[2]}
+    [[ $line == *"待加载内核 $target，"* ]] || return 1
+    IFS= read -r running </proc/sys/kernel/osrelease || return 1
+    boot=$(os_boot_id) || return 1
+    [[ $running == "$target" && $boot != "$prior" ]]
+}
 job_status() {
     xm_job_status /root/log/update.log /etc/cron.d/xray-manager
 }
 
 xm_job_status() {
     local logfile=$1 file=${2:-/etc/cron.d/xray-manager}
-    local current latest heading='最近执行' label='最近整机维护' schedule_rc=0 light=0
+    local current latest heading='最近执行' label='最近整机维护' schedule_rc=0 light=0 record='' applied=0
     if declare -F light_installed >/dev/null && light_installed; then light=1; fi
     # 计划错误往往正是上次维护失败的原因。保留错误码，仍展示回执、历史和当前状态。
     xm_daily_status "$file" || schedule_rc=$?
     latest=$(daily_result_file)
+    if [[ -s $latest ]]; then
+        IFS= read -r record <"$latest" || :
+        if xm_reboot_applied "$latest" "$record" 2>/dev/null; then applied=1; fi
+    fi
     if [[ $latest == "$STATE_DIR/daily.last" && -f $LOG_LINK_DIR/daily.last.failed ]]; then
         ui_warn '上次汇总或通知回执保存失败，请检查维护日志。'
         heading='最后保存的记录' label='最后保存的整机维护记录'
@@ -276,9 +298,8 @@ xm_job_status() {
     if [[ ${UI_VIEW:-0} == 1 ]]; then
         if ((!light)); then notify_status menu; fi
         ui_title "$heading · 北京时间"
-        local record='' item stamp receipt='' patrol=''
+        local item stamp receipt='' patrol=''
         local -a job_details=()
-        if [[ -s $latest ]]; then record=$(head -n 1 "$latest"); fi
         if [[ $record == '北京时间 '* && $record == *'  '* ]]; then
             record=${record#北京时间 }
             stamp=${record%%  *}
@@ -304,10 +325,12 @@ xm_job_status() {
         xm_last_maintenance scheduled 'Xray 定时' "$logfile.1" "$logfile" "$STATE_DIR/maintenance.last"
         xm_last_maintenance manual 'Xray 手动' "$logfile.1" "$logfile" "$STATE_DIR/maintenance.last"
         ui_title '当前状态'
+        if ((applied)); then ui_row '内核更新' '整机重启后已生效'; fi
         xm_service_report menu || ui_warn '服务异常，请在 5 → 1 检查。'
         return "$schedule_rc"
     fi
-    if [[ -s $latest ]]; then log "$label  $(head -n 1 "$latest")"; else log "暂无统一维护记录"; fi
+    if [[ -n $record ]]; then log "$label  $record"; else log "暂无统一维护记录"; fi
+    if ((applied)); then log '当前内核更新  整机重启后已生效'; fi
     xm_last_maintenance scheduled Xray定时 "$logfile.1" "$logfile" "$STATE_DIR/maintenance.last"
     xm_last_maintenance manual Xray手动 "$logfile.1" "$logfile" "$STATE_DIR/maintenance.last"
     if current=$(xm_service_report); then

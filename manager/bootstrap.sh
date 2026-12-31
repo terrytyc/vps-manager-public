@@ -7,6 +7,7 @@ set -Eeuo pipefail
 umask 077
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 SELF=$(readlink -f -- "$0")
+SCRIPT_VERSION=@@{script_version}
 XRAY=/usr/local/bin/xray
 BASE=/etc/xray
 CONF=$BASE/config

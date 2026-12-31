@@ -11,7 +11,7 @@ system_ui() {
         ui_options 3 '自动更新计划' 4 '性能调优'
         ui_options 5 '防火墙' 6 '日志管理'
         if ((!light)); then ui_options 7 '通知设置'; fi
-        ui_options 8 '实时网速监控'
+        ui_options 8 '更新管理脚本（公开仓库）'
         ui_options 0 '返回主菜单'
         ui_choice op
         case $op in
@@ -24,7 +24,7 @@ system_ui() {
                if ((!light)); then log_options[0]='Xray / Nginx 服务日志'; log_options+=('ACME 证书详情'); fi
                ui_actions '系统维护 > 日志管理' service_action logs "${log_options[@]}" ;;
             7) if ((!light)); then ui_run notify_menu; else ui_warn '无效选项'; fi ;;
-            8) ui_run speed_monitor ;;
+            8) ui_run script_update menu ;;
             0) return 0 ;;
             *) ui_warn '无效选项' ;;
         esac

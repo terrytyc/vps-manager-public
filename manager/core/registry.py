@@ -29,6 +29,8 @@ COMMANDS = (
     Command('sync-bark','sync_bark; firewall_sync','同步 Bark 站点及防火墙','locked'),
     Command('repair-agh','agh_repair','修复 AdGuard Home 账号、权限和开机自启，保留当前停止状态','locked'),
     Command('reload-cert','reload_cert','证书更新回调，仅处理关联服务','direct'),
+    Command('check-update','script_update check','检查公开仓库的管理脚本更新'),
+    Command('update-script','script_update apply','从公开仓库更新管理脚本，确认后替换'),
     Command('update-core','maintain core','更新 Xray','locked'),
     Command('update-geo','maintain geo','更新 GeoIP 和 GeoSite','locked'),
     Command('maintenance','maintain all','合并更新 Xray 和 Geo','locked'),

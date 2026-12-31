@@ -50,6 +50,7 @@ system/scheduler.sh
 ui/schedule.sh
 operations/patrol.sh
 operations/maintenance.sh
+operations/script_update.sh
 ui/installer.sh
 ui/light.sh
 operations/light.sh

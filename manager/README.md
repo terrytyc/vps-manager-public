@@ -42,6 +42,8 @@
 | 比较已保存参数和当前配置 | `bash /root/config_xray.sh --preview` |
 | 诊断服务和相关组件 | `bash /root/config_xray.sh --check` |
 | 查看维护时间和上次结果 | `bash /root/config_xray.sh --jobs` |
+| 检查并更新管理脚本 | **5 → 8**，使用公开仓库的最新正式发行版 |
+| 查看实时网速、均值和峰值 | `bash /root/config_xray.sh --speed` |
 | 修改轻量模式的服务器 IP 或目标 | **2 → 3 → 6** 或 **2 → 3 → 7**，更新后重新导出客户端 |
 | 修改每日维护项目和时间 | **5 → 3**，新建默认计划使用北京时间 03:15 |
 | 创建备份、选择恢复点 | **6 → 1** 创建，**6 → 2** 恢复 |
@@ -69,7 +71,18 @@
 
 ## 更新管理脚本
 
-GitHub Releases 发布新版本后，现有 VPS 上的脚本不会自动替换。更新前确认没有安装或维护任务正在运行，并备份旧脚本及配置。
+首页组件状态和 `--help` 显示当前脚本版本。版本号由主版本和构建内容摘要的前 12 位组成，打开菜单无需联网。更新会核对完整 SHA-256。
+
+完整和轻量模式均可在 **5 → 8** 检查 [公开仓库的最新正式发行版](https://github.com/terrytyc/vps-manager-public/releases/latest)。每日维护不自动更新管理脚本。也可用 root 运行以下命令。
+
+| 操作 | 命令 |
+| --- | --- |
+| 只检查 | `bash /root/config_xray.sh --check-update` |
+| 检查并确认更新 | `bash /root/config_xray.sh --update-script` |
+
+更新前会核对 SHA-256 和脚本语法。无需更新时不会备份或替换。确认后先将旧脚本备份到 `/root/bak/`，再原子替换 `/root/config_xray.sh`。已启用的安全防护会同步并检查。更新保留初装文件、已有配置及部署模式，以后新建配置时使用公开版默认值。完成后请重新打开脚本。
+
+旧版尚无更新入口时，确认没有安装或维护任务正在运行，备份旧脚本及配置后手工更新。
 
 1. 在空目录中下载同一版本的 [脚本](https://github.com/terrytyc/vps-manager-public/releases/latest/download/config_xray.sh) 和 [校验文件](https://github.com/terrytyc/vps-manager-public/releases/latest/download/config_xray.sh.sha256)。运行 `sha256sum -c --strict config_xray.sh.sha256 && bash -n config_xray.sh`，失败时停止。也可按首页说明从源码构建。
 2. 将新脚本暂存到 `/root` 下，设置 root 所有、权限 0700，再原子替换 `/root/config_xray.sh`。仅更换脚本，保留初装文件和已有配置，无需重新部署或切换模式。

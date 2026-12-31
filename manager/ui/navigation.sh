@@ -233,4 +233,6 @@ ui_run() {
         if ((rc)); then rm -f -- "$UI_NOTICE"; ui_pause
         else ui_receipt; fi
     fi
+    # 主菜单和子菜单各有独立进程。替换成功后逐层退出，避免继续执行旧代码。
+    if [[ -n ${OVERVIEW_SESSION:-} && -f $OVERVIEW_SESSION/.script-updated ]]; then exit 0; fi
 }

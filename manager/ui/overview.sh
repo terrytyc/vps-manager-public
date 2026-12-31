@@ -81,14 +81,17 @@ ui_entry_status() {
         }' <<<"$snapshot"
 }
 ui_last_maintenance() {
-    local line='' file
+    local line='' file result
     file=$(daily_result_file)
     if [[ $file == "$STATE_DIR/daily.last" && -f $LOG_LINK_DIR/daily.last.failed ]]; then printf '记录保存失败'; return; fi
     if [[ ! -s $file ]]; then printf '暂无'; return; fi
     IFS= read -r line <"$file" || :
     if [[ $line =~ ^北京时间[[:space:]]+[0-9]{4}-([0-9]{2}-[0-9]{2})[[:space:]]+([0-9]{2}:[0-9]{2}):[0-9]{2}[[:space:]]+(部分失败|失败|无变化|待应用|成功)([[:space:]]|$) ]]; then
         if ((${UI_COLS:-80}>=51)); then printf '%s ' "${BASH_REMATCH[1]}"; fi
-        printf '%s %s' "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}"
+        printf '%s ' "${BASH_REMATCH[2]}"
+        result=${BASH_REMATCH[3]}
+        if [[ $result == 待应用 ]] && xm_reboot_applied "$file" "$line" 2>/dev/null; then result=已生效; fi
+        printf '%s' "$result"
     else printf '待核对'; fi
 }
 ui_backup_brief() {
@@ -205,6 +208,13 @@ overview_render() {
     if ((${UI_ROWS:-24}>=25)); then
         ui_title "$heading${hint:+  $hint}" "${1:-}"
         hint=''
+    fi
+    # 版本随正在运行的脚本交付，不读旧缓存或访问网络。
+    if (("${UI_ROWS:-24}"<=24 && "${UI_COLS:-80}">=58)); then
+        # 矮屏借用 UFW 右侧空栏，保留原有的两行实时网速。
+        hint="${hint:+$hint   }管理脚本  ${SCRIPT_VERSION:-待核对}"
+    else
+        ui_component '管理脚本' '当前版本' "${SCRIPT_VERSION:-待核对}"
     fi
     ui_component Xray "$(service_state_badge "${OVERVIEW[xray_state]:-unknown}")" "${OVERVIEW[xray_version]:-}"
     if ((!light)); then ui_component Nginx "$(service_state_badge "${OVERVIEW[nginx_state]:-unknown}")" "${OVERVIEW[nginx_version]:-}"; fi
