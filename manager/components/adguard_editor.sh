@@ -110,6 +110,7 @@ agh_edit_apply() (
     log 'AdGuard Home 配置已保存。'
 )
 agh_settings_python() {
+    agh_dns_address_python
     cat <<'PY'
 @@file tools/agh_settings_python.py
 PY

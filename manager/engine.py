@@ -6,6 +6,9 @@ def main(args):
     if command == "guard":
         from security import main as guard
         return guard(argv)
+    if command == "guard-profile":
+        from security import profile
+        return profile(argv)
     if command == "plan":
         from core.planner import dispatch
         return dispatch(argv)

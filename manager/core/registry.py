@@ -39,6 +39,7 @@ COMMANDS = (
     Command('daily','batch_run','执行已启用的维护项目，可能重启整机'),
     Command('schedule','set_schedule "$1" "$'+'{2-}"','设置每日维护时间（北京时间）','locked','HH:MM [项目]'),
     Command('backup','cb_create "" "$@"','创建组件备份，省略时选择全部','work','[组件…]'),
+    Command('export-profile','profile_export','将当前部署导出为独立的初装 JSON，含敏感信息'),
     Command('list-backups','cb_cli_list','列出恢复点','direct'),
     Command('verify-backup','cb_verify "$1"','校验恢复点','direct','编号'),
     Command('restore','cb_cli_restore "$@"','预览后按选择恢复','work','[编号 [组件…]]'),

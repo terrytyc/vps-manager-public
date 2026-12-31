@@ -85,17 +85,45 @@ guard_present() {
        -e /etc/systemd/system/vps-guard.service || -L /etc/systemd/system/vps-guard.service ]]
 }
 
+# 预览和提交共用防护后端的字段校验。白名单等私有数据不进入命令参数。
+profile_security_label() {
+    if [[ -z ${INITIAL_SECURITY:-} ]]; then printf '%s\n' '仅观察'; return 0; fi
+    vps_engine guard-profile label <<<"$INITIAL_SECURITY"
+}
+profile_security_validate() {
+    profile_security_label >/dev/null
+}
+profile_security_json() {
+    local file=$STATE_DIR/security.json
+    if ! guard_present; then
+        printf '%s\n' '{"installed":false,"mode":"off"}'
+        return 0
+    fi
+    [[ -f $file && ! -L $file ]] || return 1
+    vps_engine guard-profile export <"$file"
+}
+
 # 由整机安装、恢复、卸载流程调用。调用方负责备份及持有管理锁。
 guard_setup() {
+    local label from_profile=0
+    if [[ ${INITIAL_READY:-0} == 1 && -n ${INITIAL_SECURITY:-} ]]; then from_profile=1; fi
     if guard_present; then
         [[ -f $STATE_DIR/security.json && ! -L $STATE_DIR/security.json ]] ||
             { log '已有防护服务但缺少有效策略，未接管。'; return 1; }
-        # 完整卸载后留存的策略与用户主动暂停的服务分别处理。
+        # 现有部署主动关闭或不安装防护时，重复部署不重新开启。
+        # 完整卸载后保留的旧策略仍按原约定首次仅监控。
         # 从备份恢复直接调用 guard_restore，不受全新部署默认值影响。
-        if ! jq -e '.installed==false' "$STATE_DIR/security.json" >/dev/null; then
+        if ((from_profile)) || [[ -f $STATE_DIR/settings.json && ! -e $STATE_DIR/uninstalled.json ]] ||
+            ! jq -e '.installed==false' "$STATE_DIR/security.json" >/dev/null; then
             guard_restore
             return
         fi
+    elif ((from_profile)); then
+        label=$(profile_security_label) || return 1
+        log "按初装配置设置安全防护，$label。"
+        if [[ $label != 未安装 ]]; then stack_pin_script || return 1; fi
+        vps_engine guard-profile setup <<<"$INITIAL_SECURITY" && guard_health
+        return
     fi
     log '安装安全防护，首次仅监控，不拦截流量。'
     guard_call observe && guard_health

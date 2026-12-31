@@ -1,7 +1,14 @@
 # 初装参数仅存在于本次安装草稿。已有部署始终以 settings.json 为准。
 INITIAL_FILE=/root/vps-install.json
 INITIAL_READY=0 INITIAL_TARGET_FILE='' INSTALL_AGH_HASH='' INSTALL_AGH_PASSWORD='' INSTALL_BARK_TOKEN=''
+INITIAL_SECTIONS=(INITIAL_AGH_DNS INITIAL_XRAY_DNS INITIAL_SECURITY INITIAL_MAINTENANCE INITIAL_TUNING)
+initial_reset_sections() {
+    INITIAL_AGH_DNS='' INITIAL_XRAY_DNS='' INITIAL_SECURITY='' INITIAL_MAINTENANCE='' INITIAL_TUNING=''
+    INSTALL_BARK_ENABLED=''
+}
+initial_reset_sections
 export -n INSTALL_AGH_HASH INSTALL_AGH_PASSWORD INSTALL_BARK_TOKEN ID SID PRIV PUB
+export -n "${INITIAL_SECTIONS[@]}" INSTALL_BARK_ENABLED DNS_JSON
 initial_data() {
     if ! command -v python3 >/dev/null; then
         log '读取初装 JSON 需要 python3。可先安装 python3，或用菜单随机生成、手工输入。'
@@ -11,7 +18,7 @@ initial_data() {
 @@file tools/initial.py
 PY
 }
-initial_bark_token() { initial_data bark "$INITIAL_FILE"; }
+initial_bark_token() { initial_data "${1:-bark}" "$INITIAL_FILE"; }
 initial_agh_hash() { initial_data agh "$INITIAL_FILE"; }
 
 # Linux 的内核随机源在安装依赖前即可使用。私钥在安装 Xray 后由其生成。
@@ -30,9 +37,10 @@ initial_random() {
     fi
 }
 initial_read() {
+    local i
     local -a values
     mapfile -t values < <(initial_data load "$1")
-    [[ ${#values[@]} == 17 && ${values[16]} == end ]] || return 1
+    [[ ${#values[@]} == 23 && ${values[22]} == end ]] || return 1
     if [[ -n ${2:-} && ${values[12]:-full} != "$2" ]]; then
         log '初装文件与所选部署模式不同，请返回重新选择。'
         return 1
@@ -43,6 +51,10 @@ initial_read() {
     REAL_PATH=${values[7]:-$REAL_PATH} TLS_PATH=${values[8]:-$TLS_PATH}
     DOMAIN_STRATEGY=${values[9]:-$DOMAIN_STRATEGY}
     INSTALL_AGH_HASH=${values[10]} INSTALL_BARK_TOKEN=${values[11]}
+    INSTALL_BARK_ENABLED=${values[16]}
+    for i in "${!INITIAL_SECTIONS[@]}"; do
+        printf -v "${INITIAL_SECTIONS[i]}" '%s' "${values[17+i]}"
+    done
     if is_light; then
         SERVER_IP=${values[13]} DOMAIN=${values[14]} LIGHT_AGH=${values[15]}
         DNS_JSON=$(light_dns "$LIGHT_AGH")
@@ -53,6 +65,12 @@ initial_read() {
         fi
         [[ -n $SERVER_IP && -n $DOMAIN ]] || { log '请填写 server_ip 和 reality_target。'; return 1; }
     fi
+    if [[ -n $INITIAL_AGH_DNS || -n $INITIAL_XRAY_DNS ]]; then
+        profile_dns_validate || return 1
+        if [[ -n $INITIAL_XRAY_DNS ]]; then DNS_JSON=$INITIAL_XRAY_DNS; fi
+    fi
+    if [[ -n $INITIAL_SECURITY ]]; then profile_security_validate || return 1; fi
+    if [[ -n $INITIAL_MAINTENANCE || -n $INITIAL_TUNING ]]; then profile_system_validate || return 1; fi
     initial_random || return 1
     (validate_settings fields) || return 1
     if is_light; then INITIAL_TARGET_FILE=$1; fi
@@ -70,6 +88,7 @@ initial_notify() {
     if [[ ${MODE:-full} == light ]]; then return 0; fi
     # 原有通知设置优先。空令牌显式关闭推送，也不引用未选择的文件。
     printf '%s\n' "$INSTALL_BARK_TOKEN" |
-        jq -Rn '{token:input} | .enabled=(.token!="") | .use_default=false' >"$WORK/initial-notify" || return 1
+        jq -Rn --arg enabled "${INSTALL_BARK_ENABLED:-}" \
+        '{token:input} | .enabled=(.token!="" and $enabled!="false") | .use_default=false' >"$WORK/initial-notify" || return 1
     xm_install "$WORK/initial-notify" "$file" 0600
 }

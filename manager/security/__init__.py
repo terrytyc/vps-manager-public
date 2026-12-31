@@ -3,18 +3,22 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import io
 import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import time
+from contextlib import redirect_stderr
 
 from . import host
 from .events import log_file
 from .monitor import domains, initial_answers, refresh, serve, wall_time
-from .rules import (LABELS, address, allow_value, bans, block, change_setting, defaults, expunge,
-                    networks, protected, prune, record, require, seconds, validate)
+from .rules import (LABELS, PROFILE_FIELDS, address, allow_value, bans, block, change_setting, defaults,
+                    expunge, networks, profile_config, protected, prune, record, require, seconds,
+                    validate)
 
 USAGE = """用法  --guard 命令
   status [--json] | check | install | observe | enable | off | uninstall | sync
@@ -228,22 +232,35 @@ def unit_in_sync(cfg, state, unit):
             (not running or state.get("engine") == host.engine_revision()))
 
 
-def change(args, preview):
+def require_new_guard():
+    require(not host.unit_managed() and not host.safe_file(host.CONFIG) and
+            not host.safe_file(host.STATE), "已有安全防护文件，请核对现有策略")
+
+
+def change(args, preview, *, initial=None):
     require(args, USAGE)
     command = args[0]
     unit = host.unit_managed()
-    if args == ["sync"] and not host.CONFIG.exists() and not host.CONFIG.is_symlink():
-        return False
-    if not preview and args == ["off"]:
-        emergency_stop()
-    cfg = host.load_config()
+    if initial is not None:
+        require(args == ["sync"] and not preview)
+        require_new_guard()
+        cfg = initial
+    else:
+        if args == ["sync"] and not host.CONFIG.exists() and not host.CONFIG.is_symlink():
+            return False
+        if not preview and args == ["off"]:
+            emergency_stop()
+        cfg = host.load_config()
     lifecycle = command in ("sync", "observe", "enable", "install", "off", "uninstall")
     if not preview and lifecycle and len(args) == 1 and (
             command in ("observe", "enable", "install") or (command == "sync" and cfg["installed"])):
         install_deps()
     local = host.local_addresses()
     answers = {}
-    if not preview and command in ("sync", "enable", "observe", "install", "ban"):
+    if initial is not None:
+        if cfg["mode"] != "off":
+            answers = initial_answers(cfg, host.new_state(), int(time.time()))
+    elif not preview and command in ("sync", "enable", "observe", "install", "ban"):
         answers = initial_answers(cfg, host.load_state(), int(time.time()))
     if len(args) == 3 and args[:2] == ["allow", "add"]:
         test = dict(cfg, allow=[allow_value(args[2])])
@@ -265,8 +282,16 @@ def change(args, preview):
     with host.lock():
         cutover_us = time.time_ns() // 1000
         now = cutover_us // 1000000
-        cfg = host.load_config()
-        state = host.load_state()
+        if initial is not None:
+            require_new_guard()
+            if not cfg["installed"]:
+                host.save(host.CONFIG, cfg)
+                return True
+            # Start at the actual cutover even when importing enforcement directly.
+            state = dict(host.new_state(), mode="off")
+        else:
+            cfg = host.load_config()
+            state = host.load_state()
         if source := host.management_ip():
             state["protected"][source] = now + 3600
         changed = stage(args, cfg, state, local, now, answers, cutover_us=cutover_us)
@@ -286,6 +311,41 @@ def change(args, preview):
     if command == "set" and args[1] == "agh" and cfg["rules"]["agh"]["limit"] > 5:
         print("请核对 ADG 自身的登录限制，默认 5 次可能先触发内部锁定。")
     return changed
+
+
+def profile(argv):
+    """Internal deployment hook. Sensitive settings travel only on private file descriptors."""
+    def unique(pairs):
+        value = dict(pairs)
+        require(len(value) == len(pairs))
+        return value
+
+    try:
+        if argv == ["export"]:
+            info = os.fstat(sys.stdin.fileno())
+            require(stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid() and
+                    info.st_nlink == 1 and not info.st_mode & 0o077)
+            cfg = validate(json.load(sys.stdin, object_pairs_hook=unique))
+            data = {key: cfg[key] for key in PROFILE_FIELDS}
+            profile_config(data)
+            print(json.dumps(data, separators=(",", ":")))
+            return 0
+        require(argv in (["label"], ["setup"]))
+        cfg = profile_config(json.load(sys.stdin, object_pairs_hook=unique))
+        check_logs(cfg, restoring=argv == ["label"])
+        if argv == ["label"]:
+            labels = {"off": "关闭", "observe": "仅观察", "enforce": "主动拦截"}
+            print(labels[cfg["mode"]] if cfg["installed"] else "未安装")
+        else:
+            require(os.geteuid() == 0)
+            # The normal DNS warning names the affected allowlist entry.
+            # guard_health reports a redacted warning after the service starts.
+            with redirect_stderr(io.StringIO()):
+                change(["sync"], False, initial=cfg)
+        return 0
+    except (ValueError, TypeError, KeyError, RuntimeError, OSError, subprocess.SubprocessError):
+        print("无法处理安全防护配置，请核对策略、日志路径及服务状态。", file=sys.stderr)
+        return 1
 
 
 def main(argv):

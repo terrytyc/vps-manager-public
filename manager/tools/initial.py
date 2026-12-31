@@ -7,7 +7,9 @@ import sys
 
 FIELDS = ('domain', 'id', 'short_id', 'private_key', 'vision_port', 'reality_port',
           'tls_port', 'reality_path', 'tls_path', 'domain_strategy', 'agh_password_hash', 'bark_token',
-          'mode', 'server_ip', 'reality_target', 'adguard_home')
+          'mode', 'server_ip', 'reality_target', 'adguard_home', 'bark_enabled')
+SECTIONS = ('adguard_dns', 'xray_dns', 'security', 'maintenance', 'tuning')
+MAX_BYTES = 256 * 1024
 
 
 def unique(pairs):
@@ -22,13 +24,13 @@ def read(path):
     with os.fdopen(fd, encoding='utf-8') as handle:
         st = os.fstat(fd)
         if not (stat.S_ISREG(st.st_mode) and st.st_uid == os.geteuid() and st.st_nlink == 1
-                and stat.S_IMODE(st.st_mode) == 0o600 and 0 < st.st_size <= 16384):
+                and stat.S_IMODE(st.st_mode) == 0o600 and 0 < st.st_size <= MAX_BYTES):
             raise ValueError
-        text = handle.read(16385)
-        if len(text) > 16384:
+        text = handle.read(MAX_BYTES + 1)
+        if len(text) > MAX_BYTES:
             raise ValueError
         data = json.loads(text, object_pairs_hook=unique)
-    if not isinstance(data, dict) or data.keys() - set(FIELDS) - {'reality_targets'}:
+    if not isinstance(data, dict) or data.keys() - set(FIELDS) - set(SECTIONS) - {'reality_targets'}:
         raise ValueError
     for key, value in data.items():
         if key == 'reality_targets':
@@ -38,7 +40,10 @@ def read(path):
                 if not (isinstance(host, str) and 1 <= len(host) <= 253 and
                         re.fullmatch(r'(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,63}', host)):
                     raise ValueError
-        elif key == 'adguard_home':
+        elif key in SECTIONS:
+            if not isinstance(value, dict):
+                raise ValueError
+        elif key in ('adguard_home', 'bark_enabled'):
             if type(value) is not bool:
                 raise ValueError
         elif key.endswith('_port'):
@@ -47,11 +52,13 @@ def read(path):
         elif not isinstance(value, str) or len(value) > 1024 or not value.isprintable():
             raise ValueError
     if data.get('mode', 'full') == 'light':
-        if (data.get('domain') or data.get('tls_port') or data.get('bark_token') or
+        if (data.get('domain') or data.get('tls_port') or data.get('bark_token') or 'bark_enabled' in data or
                 not (data.get('reality_target') or data.get('reality_targets'))):
             raise ValueError
     elif (data.get('mode', 'full') != 'full' or not data.get('domain') or
           any(k in data for k in ('adguard_home', 'server_ip', 'reality_target'))):
+        raise ValueError
+    if data.get('bark_enabled') and not data.get('bark_token'):
         raise ValueError
     for field, pattern in (
         ('bark_token', r'[A-Za-z0-9_-]{8,128}'),
@@ -65,25 +72,48 @@ def read(path):
     return data
 
 
+def section(data, key):
+    if key not in data:
+        return ''
+    return json.dumps(data[key], ensure_ascii=True, allow_nan=False, separators=(',', ':'))
+
+
 def main(action, path):
     try:
         data = read(path)
     except FileNotFoundError:
-        if action != 'load':
+        if action == 'agh_install':
+            data = {}
+        elif action != 'load':
             return
-        raise
+        else:
+            raise
     if action == 'targets':
         for name in dict.fromkeys([data.get('reality_target'), *data.get('reality_targets', [])]):
             if name:
                 print(name)
     elif action == 'load':
         for field in FIELDS:
-            print(int(data.get(field, False)) if field == 'adguard_home' else data.get(field, ''))
+            if field == 'adguard_home':
+                print(int(data.get(field, False)))
+            elif field == 'bark_enabled':
+                print(json.dumps(data.get(field, bool(data.get('bark_token')))))
+            else:
+                print(data.get(field, ''))
+        for key in SECTIONS:
+            print(section(data, key))
+        print('end')
+    elif action == 'agh_install':
+        print(data.get('agh_password_hash', ''))
+        print(section(data, 'adguard_dns'))
         print('end')
     elif action == 'agh':
         print(data.get('agh_password_hash', ''))
     elif action == 'bark':
         print(data.get('bark_token', ''))
+    elif action == 'bark_notify':
+        if data.get('bark_token'):
+            print(data['bark_token'], json.dumps(data.get('bark_enabled', True)), sep='\t')
     else:
         raise ValueError
 

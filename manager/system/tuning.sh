@@ -385,9 +385,27 @@ tuning_tcp_apply() {
     fi
 }
 
+profile_tuning_json() {
+    local root
+    root=$(tuning_root) || return 1
+    profile_system_data export "${root}etc/sysctl.d" 3< <(tuning_render DEPTH)
+}
+profile_tuning_row() {
+    local depth cap
+    read -r depth cap < <(profile_system_data tuning 3<<<"$INITIAL_TUNING") || return 1
+    if ((depth==0 && cap==0)); then ui_row 网络调优 '按初装文件跳过'; return; fi
+    if ((depth)); then ui_row 基础调优 "BBR、fq、队列 $depth 和文件上限"; fi
+    if ((cap)); then ui_row TCP缓冲上限 "$cap MiB"; fi
+    ui_row 网络调优 '保留已有设置和更高上限'
+}
 tuning_prompt() {
     (
-        local root dir conf mem cores cap depth key writable=0 def=n old='' failed=0
+        local root dir conf mem cores cap depth key writable=0 def=n old='' failed=0 custom=0
+        if [[ ${1:-} == auto && ${INITIAL_READY:-0} == 1 && -n ${INITIAL_TUNING:-} ]]; then
+            read -r depth cap < <(profile_system_data tuning 3<<<"$INITIAL_TUNING") || return 1
+            if ((depth==0 && cap==0)); then log '已按初装文件跳过网络调优。'; return 0; fi
+            custom=1
+        fi
         root=$(tuning_root)
         conf=${root}etc/sysctl.d
         while read -r key _; do
@@ -400,7 +418,9 @@ tuning_prompt() {
         trap 'rm -rf -- "$dir"' EXIT
         tuning_snapshot "$root" >"$dir/before" || { log '读取网络参数失败。'; return 1; }
         read -r mem cores <"$dir/before" || { log '读取主机配额失败。'; return 1; }
-        read -r cap depth < <(tuning_profile "$mem" "$cores") || { log '计算调优建议失败。'; return 1; }
+        if ((!custom)); then
+            read -r cap depth < <(tuning_profile "$mem" "$cores") || { log '计算调优建议失败。'; return 1; }
+        fi
         if [[ -e $conf/99-xray.conf ]]; then
             if [[ ${1:-} == auto ]]; then
                 log "保留已有调优设置。调整档位请用 5 → 4 → 6。"
@@ -420,11 +440,11 @@ tuning_prompt() {
         if [[ -n $old ]]; then
             ui_row '三项队列上限' "$old → $depth"
             log '仅上调受管队列，保留拥塞控制、排队规则和文件句柄设置。'
-        elif [[ ! -e $conf/99-xray.conf ]]; then
+        elif [[ ! -e $conf/99-xray.conf && $depth != 0 ]]; then
             ui_row '建议设置' 'BBR / fq / TCP Fast Open' "队列 $depth"
             log "同时检查文件句柄上限。影响本机全部连接，保留自定义项及更高上限。"
         fi
-        if [[ ! -e $conf/99-zz-xray-buffer.conf ]]; then ui_row 'TCP 缓冲上限' "$cap MiB"; fi
+        if [[ ! -e $conf/99-zz-xray-buffer.conf && $cap != 0 ]]; then ui_row 'TCP 缓冲上限' "$cap MiB"; fi
         if [[ ${1:-} == install ]]; then def=y; fi
         if [[ ${1:-} != auto ]]; then
             yesno "按本机条件应用网络调优并持久化？" "$def" || { ui_feedback '已取消，网络参数未修改。'; return 0; }
@@ -434,9 +454,9 @@ tuning_prompt() {
         tuning_snapshot "$root" >"$dir/after" || { log '复核网络参数失败，未修改。'; return 1; }
         cmp -s "$dir/before" "$dir/after" || { log "参数或资源配额已变化，请重新确认"; return 1; }
         cb_before edit system || { log '调优前备份失败，未修改网络参数'; return 1; }
-        tuning_base_apply "$root" "$depth" "$dir" "$conf/99-xray.conf" "$old" ||
+        ((depth==0)) || tuning_base_apply "$root" "$depth" "$dir" "$conf/99-xray.conf" "$old" ||
             { log "基础调优未完整应用，请核对系统参数"; failed=1; }
-        tuning_tcp_apply "$root" "$cap" "$dir" "$conf/99-zz-xray-buffer.conf" ||
+        ((cap==0)) || tuning_tcp_apply "$root" "$cap" "$dir" "$conf/99-zz-xray-buffer.conf" ||
             { log "TCP 缓冲调优未完成，请核对当前值和原始备份"; failed=1; }
         return "$failed"
     ) || {

@@ -242,8 +242,13 @@ stack_wizard() {
         initial_summary 1 1
     fi
     ui_row '代理与网站' 'Xray、Geo、Nginx、ACME 按需签发'
-    ui_row '附加应用' 'AdGuard Home、Bark、UFW 与网络调优'
+    initial_security_summary
+    if [[ -n ${INITIAL_TUNING:-} ]]; then
+        ui_row '附加应用' 'AdGuard Home、Bark、UFW'
+        profile_tuning_row || return 1
+    else ui_row '附加应用' 'AdGuard Home、Bark、UFW 与网络调优'; fi
     if stack_plan_exists verify; then ui_row '每日维护' '保留现有时间和开关'
+    elif [[ -n ${INITIAL_MAINTENANCE:-} ]]; then profile_schedule_row || return 1
     else ui_row '每日维护' '北京时间 03:15' '系统更新后按需重启'; fi
     ui_row '前提' '域名指向本机，公网 HTTP 80 可达'
     if ui_action_confirm '确认部署整机应用？' n; then stack_deploy deploy edit; fi

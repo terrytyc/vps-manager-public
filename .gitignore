@@ -5,6 +5,8 @@ __pycache__/
 /manager/private/
 config_xray.sh
 vps-install.json
+vps-install.*.*.json
+!vps-install.light.example.json
 settings.json
 *.key
 *.pem

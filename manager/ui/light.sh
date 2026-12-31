@@ -99,8 +99,10 @@ light_plan() {
     while :; do
         UI_ITEMS[3]="$(ui_mark "$light_fw") 启用并同步 UFW"
         UI_ITEMS[4]="$(ui_mark "$light_tune") BBR 与网络调优"
-        UI_ITEMS[5]="$(ui_mark "$light_guard") 安全防护（新装仅观察）"
+        if [[ -n ${INITIAL_TUNING:-} ]]; then UI_ITEMS[4]="$(ui_mark "$light_tune") 按初装文件设置网络调优"; fi
+        UI_ITEMS[5]="$(ui_mark "$light_guard") 安全防护（$(initial_security_mode)）"
         UI_ITEMS[6]="$(ui_mark "$light_jobs") 新建每日维护计划"
+        if [[ -n ${INITIAL_MAINTENANCE:-} ]]; then UI_ITEMS[6]="$(ui_mark "$light_jobs") 按初装文件设置每日维护"; fi
         if ((has_jobs)); then UI_ITEMS[6]='保留现有维护计划'; fi
         UI_ITEMS[7]="$(ui_mark "$LIGHT_AGH") AdGuard Home（仅本机）"
         if ((configured_agh)); then UI_ITEMS[7]='[✓] 保留本机 AdGuard Home'; fi
@@ -133,7 +135,12 @@ light_plan() {
                 ui_row 'XHTTP 路径' "$REAL_PATH"
                 ui_row 'DNS 分流' "$DOMAIN_STRATEGY"
                 initial_summary "$LIGHT_AGH" 0
-                if ((light_jobs)); then ui_row 每日维护 '北京时间 03:15，系统更新后按需重启'; fi
+                if ((light_guard)); then initial_security_summary; fi
+                if ((light_jobs)); then
+                    if [[ -n ${INITIAL_MAINTENANCE:-} ]]; then profile_schedule_row || { ui_pause; continue; }
+                    else ui_row 每日维护 '北京时间 03:15，系统更新后按需重启'; fi
+                fi
+                if ((light_tune)) && [[ -n ${INITIAL_TUNING:-} ]]; then profile_tuning_row || { ui_pause; continue; }; fi
                 if ((has_saved)); then ui_warn '将按当前草稿重新生成 Xray 配置，可能短暂中断连接。'; fi
                 if ! ui_action_confirm '确认应用轻量模式安装计划？' n; then continue; fi
                 (

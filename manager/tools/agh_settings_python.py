@@ -1,20 +1,3 @@
-def hostname(name):
-    return isinstance(name,str) and len(name)<=253 and re.fullmatch(r'(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}',name)
-def dns_addr(raw,bootstrap=False):
-    try:
-        if not raw.isascii() or not raw.isprintable() or len(raw)>4096: return False
-        if raw.startswith('sdns://'): return not bootstrap and bool(re.fullmatch('sdns://[A-Za-z0-9_=-]+',raw))
-        try: ip=ipaddress.ip_address(raw)
-        except ValueError: ip=None
-        if ip: return not (ip.is_unspecified or ip.is_multicast)
-        url=urlsplit(raw if '://' in raw else '//'+raw)
-        if url.scheme not in (('',) if bootstrap else ('','udp','tcp','https','h3','tls','quic')): return False
-        if not url.hostname or '@' in url.netloc or url.fragment or url.port==0 or url.netloc.endswith(':'): return False
-        if url.scheme not in ('https','h3') and (url.path or url.query): return False
-        try: ip=ipaddress.ip_address(url.hostname)
-        except ValueError: return bool(url.scheme and hostname(url.hostname))
-        return not (ip.is_unspecified or ip.is_multicast)
-    except ValueError: return False
 def display(key,value):
     if key in ('upstream_dns','bootstrap_dns'):
         items=[]
@@ -76,21 +59,8 @@ def settings(data):
             new=v.split()
             require(new and len(set(new))==len(new) and all(dns_addr(x,k=='bootstrap_dns') for x in new),
                     'DNS 列表无效。请用空格分隔不同地址，不要包含登录凭据。')
-            for raw_addr in new:
-                if raw_addr.startswith('sdns://'): continue
-                if '://' not in raw_addr and not raw_addr.startswith('[') and raw_addr.count(':')>1:
-                    raw_addr='['+raw_addr+']'
-                u=urlsplit(raw_addr if '://' in raw_addr else '//'+raw_addr)
-                tls=data.get('tls',{})
-                localnames=['localhost',str(tls.get('server_name','')).lower(),*cfg.get('bind_hosts',[])]
-                try: local=ipaddress.ip_address(u.hostname).is_loopback
-                except ValueError: local=False
-                ports={'https':('port_https',443),'h3':('port_https',443),
-                       'tls':('port_dns_over_tls',853),'quic':('port_dns_over_quic',853)}
-                key,default=ports.get(u.scheme,('',53))
-                own=tls.get(key) if key and tls.get('enabled') else cfg.get('port')
-                if (local or u.hostname in localnames) and (u.port or default)==own:
-                    raise Bad('不能将 AdGuard Home 自己设为上游。')
+            require(not any(dns_self_reference(addr,cfg,data.get('tls',{})) for addr in new),
+                    '不能将 AdGuard Home 自己设为上游。')
         elif k=='upstream_mode':
             require(v in ('1','2','3'),'上游模式请输入 1、2 或 3。')
             new=('load_balance','parallel','fastest_addr')[int(v)-1]

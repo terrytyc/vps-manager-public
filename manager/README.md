@@ -26,13 +26,36 @@
 | `reality_path`、`tls_path` | 请求路径以 `/` 开头，TLS 路径还需以 `/` 结尾。 |
 | `domain_strategy` | 出站解析策略可选 `ForceIPv4` 或 `UseIPv4`，默认为前者。 |
 | `agh_password_hash` | 可选 bcrypt 摘要，成本 12。新建账号时留空会生成随机密码。请妥善保存初始凭据，取回后删除 `/etc/xray/manager/agh-initial.txt`。 |
-| `bark_token` | 完整模式可选。初装时提供令牌会启用定时通知，留空则关闭。 |
+| `bark_token`、`bark_enabled` | 完整模式可选。有令牌时默认启用定时通知，设为 `false` 可保留令牌并关闭定时通知。没有令牌不能设为 `true`。安全通知独立控制。 |
+| `adguard_dns` | 新建 AdGuard Home 时可分别指定 `upstream_dns`、`bootstrap_dns`、`fallback_dns`。每项是地址列表，按顺序替换对应列表。至少提供一项，省略的列表沿用模板，备用列表可设为 `[]`。 |
+| `xray_dns` | Xray 管理参数中的 `dns` 对象。支持分流和 `enabled: false` 的停用项。`servers` 至少保留一个启用的通用 DNS。 |
+| `security` | 可指定 `mode`（`observe` 仅观察、`enforce` 主动拦截、`off` 关闭）、`allow` 白名单、`rules` 规则和 `notify` 通知开关及去重。默认仅观察。设 `installed` 为 `false` 可不安装，模式只能关闭。历史封禁不导入。 |
+| `maintenance` | `time` 是北京时间，省略用 `03:15`。`items` 可选 `os`、`agh`、`xray`、`geo`、`acme`、`bark`，省略时按模式和组件预选，空列表停用。停用 `acme` 后请自行安排证书续期。 |
+| `tuning` | 省略时按主机资源自动调优，`{}` 跳过。基础调优 `queue_depth` 取 4096、8192、16384、32768 或 65536。TCP 上限 `tcp_max_mib` 为 1 至 2047 的整数。只填一项时仅应用该组，保留主机更高上限。 |
 
 轻量模式仅检查选中的目标。请确认站点允许此用途，且证书有效并支持 TLS 1.3、X25519 和 HTTP/2。握手或未通过认证的连接可能产生目标站点流量。
 
 导入自选初装文件后，编辑草稿沿用该文件的候选列表。若选定主机解析出多个地址，脚本会先核对全部地址，再在 8 秒总时限内尝试连接。取消修改或内容未变时跳过网络验证。
 
 新机在交互终端中执行 `bash /root/config_xray.sh --deploy` 会打开向导。非交互运行时会从固定路径读取初装文件并直接安装。已有部署优先读取 `/etc/xray/manager/settings.json`。修改初装文件不会自动改变现有部署。
+
+### 导出当前部署配置
+
+在 **6 → 5** 确认导出，或以 root 运行 `bash /root/config_xray.sh --export-profile`。脚本从本机已保存的受管设置生成独立的 `/root/vps-install.<UTC日期时间>.<随机标识>.json`，权限为 0600。通过初装校验后才发布文件，保留原来的 `/root/vps-install.json`。不显示私钥、密码摘要、设备令牌和 DNS 地址。
+
+**旧 JSON 可以继续使用。** 所有扩展分组都可省略。完整模式只需 `domain`。省略身份或密钥会在新装时重新生成，旧客户端可能需要重新导入。文件上限 256 KiB，分组须为 JSON 对象。以下片段可加入原文件，仅调整备用 DNS、维护时间和防护策略。
+
+```json
+{
+  "adguard_dns": {"fallback_dns": ["9.9.9.10", "149.112.112.10"]},
+  "maintenance": {"time": "04:30"},
+  "security": {"mode": "observe", "rules": {"ssh": {"limit": 5}}}
+}
+```
+
+- 文件含明文私密配置。请加密保存到异机，勿上传到仓库。重装前核对域名或 IP、管理白名单、拦截模式、维护项目和硬件配额。换机时可删除 `tuning` 重新按资源计算。
+- 在新服务器安装向导中选择读取配置文件，或将其作为 `/root/vps-install.json` 用于非交互初装。已有受管设置优先。自选安装只应用所选组件和系统选项，完整模式的防护随首次安装、UFW 和维护计划一同启用。轻量模式沿用本机专用的 AdGuard Home 选项。
+- 导出覆盖上述受管参数。完整模式一键安装仍使用标准组件组合。只支持单个 `root` 管理员、成本 12 的 bcrypt 摘要及内联 DNS 列表。证书、网页文件、AdGuard Home 的订阅和历史数据、Bark 注册数据库、系统账号、SSH 与组网凭据需单独备份。需要恢复组件数据时请使用 **6 → 1** 创建备份。
 
 ## 常用操作
 

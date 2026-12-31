@@ -9,6 +9,7 @@ defaults() {
     MODE=${1:-full} SERVER_IP='' LIGHT_AGH=0 TLS_WAS_DISABLED=0
     DOMAIN='' ID='' SID='' PRIV='' PUB=''
     INITIAL_READY=0 INITIAL_TARGET_FILE='' INSTALL_AGH_HASH='' INSTALL_AGH_PASSWORD='' INSTALL_BARK_TOKEN=''
+    initial_reset_sections
     # 端口的上次值由 LAST_$k 间接读取，仅在停用时保存。
     # shellcheck disable=SC2034
     LAST_P_VIS='' LAST_P_REAL='' LAST_P_TLS=''

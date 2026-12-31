@@ -6,17 +6,30 @@ backups_ui() {
         ui_page '备份与恢复'
         cb_ui_space
         printf '  仅保存在本机，默认不加密。\n\n'
-        ui_options 1 '创建备份' 2 '恢复备份' 3 '备份管理' 4 '自动备份策略' 0 '返回主菜单'
+        ui_options 1 '创建备份' 2 '恢复备份' 3 '备份管理' 4 '自动备份策略'
+        ui_options 5 '导出当前部署配置' 0 '返回主菜单'
         ui_choice op
         case $op in
             1) ui_run cb_ui_create ;;
             2) cb_ui_restore ;;
             3) ui_run cb_ui_manage ;;
             4) ui_run cb_ui_policy ;;
+            5) ui_run profile_export_ui ;;
             0) return 0 ;;
             *) ui_warn '无效选项' ;;
         esac
     done
+}
+
+profile_export_ui() {
+    ui_page '备份与恢复 > 导出当前部署配置'
+    ui_row '初装 JSON' '代理参数、DNS、通知、防护、维护计划与网络调优'
+    ui_row '存放位置' '/root/ 下独立文件，权限 0600，不覆盖原初装文件'
+    ui_row '未包含' '证书、网站文件、Bark 数据库、运行记录和系统账号'
+    ui_warn '包含私钥、密码摘要和设备令牌。请加密保存，切勿分享或提交到仓库。'
+    if ! yesno '确认导出到本机？' n; then return 0; fi
+    ui_report
+    profile_export
 }
 
 cb_ui_name() {

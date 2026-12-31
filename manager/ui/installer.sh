@@ -182,7 +182,8 @@ install_bark_ready() {
 install_profile() {
     local UI_FOCUS='' op file field n policy
     local -a names=("${FIELDS[@]}" DNS_JSON LAST_P_VIS LAST_P_REAL LAST_P_TLS MODE SERVER_IP LIGHT_AGH
-                    TLS_WAS_DISABLED INITIAL_READY INITIAL_TARGET_FILE INSTALL_AGH_HASH INSTALL_AGH_PASSWORD INSTALL_BARK_TOKEN) saved=()
+                    TLS_WAS_DISABLED INITIAL_READY INITIAL_TARGET_FILE INSTALL_AGH_HASH INSTALL_AGH_PASSWORD
+                    INSTALL_BARK_TOKEN INSTALL_BARK_ENABLED "${INITIAL_SECTIONS[@]}") saved=()
     for field in "${names[@]}"; do saved+=("${!field-}"); done
     while :; do
         ui_page '安装与重装 > 配置来源'
@@ -202,7 +203,15 @@ install_profile() {
             1)
                 file=$INITIAL_FILE
                 ask file '初装配置文件路径'
-                if initial_read "$file" "$MODE"; then config_policy=读取配置文件; return 0; fi ;;
+                if initial_read "$file" "$MODE"; then
+                    # 已部署时允许明确更换代理草稿，初装专用的系统配置不参与后续补装。
+                    if ((has_saved)); then
+                        initial_reset_sections
+                        INSTALL_AGH_HASH='' INSTALL_AGH_PASSWORD='' INSTALL_BARK_TOKEN=''
+                    fi
+                    config_policy=读取配置文件
+                    return 0
+                fi ;;
             2|3)
                 defaults "$MODE"
                 if is_light; then
@@ -305,11 +314,14 @@ install_options_ui() {
     local op UI_FOCUS='' info
     local -a UI_ITEMS=([0]=返回组件清单)
     if ((has_jobs)); then info='  保留已有维护计划，卸载时关闭对应任务。'
+    elif [[ -n ${INITIAL_MAINTENANCE:-} ]]; then info='  勾选后按初装文件设置时间和项目，取消则关闭每日维护。'
     else info='  新建计划默认北京时间 03:15，系统更新后按需重启。'; fi
     while :; do
         UI_ITEMS[1]="$(ui_mark "$with_fw") 启用并同步 UFW（先放行 SSH）"
         if ((!has_jobs)); then UI_ITEMS[2]="$(ui_mark "$with_jobs") 新建每日维护计划"; fi
         UI_ITEMS[3]="$(ui_mark "$with_tuning") 自动调优 BBR、TCP 缓冲和文件上限"
+        if ((!has_jobs)) && [[ -n ${INITIAL_MAINTENANCE:-} ]]; then UI_ITEMS[2]="$(ui_mark "$with_jobs") 按初装文件设置每日维护"; fi
+        if [[ -n ${INITIAL_TUNING:-} ]]; then UI_ITEMS[3]="$(ui_mark "$with_tuning") 按初装文件设置网络调优"; fi
         ui_multi op '安装与重装 > 系统选项' "$info"
         case $op in
             1) with_fw=$((1-with_fw)) ;;
@@ -383,8 +395,12 @@ install_plan() {
         for i in {1..5}; do if ((replace[i])); then planned+="、${programs[i]}"; fi; done
         status=''
         if ((with_fw)); then status+='、UFW'; fi
-        if ((with_jobs)); then status+='、新建计划'; fi
-        if ((with_tuning)); then status+='、自动调优'; fi
+        if ((with_jobs)); then
+            if [[ -n ${INITIAL_MAINTENANCE:-} ]]; then status+='、维护按文件'; else status+='、新建计划'; fi
+        fi
+        if ((with_tuning)); then
+            if [[ -n ${INITIAL_TUNING:-} ]]; then status+='、调优按文件'; else status+='、自动调优'; fi
+        fi
         if [[ -n $planned ]]; then planned=${planned:1}; else planned=不覆盖; fi
         if [[ -n $status ]]; then status=${status:1}; else status=保留现有设置; fi
         UI_ITEMS[6]="覆盖范围  $planned"
@@ -511,15 +527,21 @@ install_review() {
     fi
     if ((with_fw)); then ui_row UFW '放行 SSH 后启用，并同步受管端口'
     elif ((any_add || any_remove || setup || change || include_site)); then ui_row UFW '仅同步已启用防火墙中的受管端口'; fi
-    if ((with_tuning)); then ui_row 网络调优 '按资源应用 BBR 和 TCP 建议值'; fi
-    if ((with_jobs)); then ui_row 新建维护计划 '北京时间 03:15，系统更新后按需重启'
+    if ((with_tuning)); then
+        if [[ -n ${INITIAL_TUNING:-} ]]; then profile_tuning_row || { ui_pause; return 0; }
+        else ui_row 网络调优 '按资源应用 BBR 和 TCP 建议值'; fi
+    fi
+    if ((with_jobs)); then
+        if [[ -n ${INITIAL_MAINTENANCE:-} ]]; then profile_schedule_row selected || { ui_pause; return 0; }
+        else ui_row 新建维护计划 '北京时间 03:15，系统更新后按需重启'; fi
     elif ((has_jobs && any_add)); then ui_row 每日维护 '保留已有开关，补装后请在 5 → 3 核对对应项目'
     elif ((!has_jobs && new_acme)); then ui_warn '未启用维护计划，需要自行安排证书续期。'; fi
     if ((include_site)); then ui_row Bark '补齐反向代理站点，平滑重载 Nginx'; fi
     if ((!setup && !change && !new_acme && !any_add && !any_remove && !any_replace && !with_fw && !with_tuning && !with_jobs && !include_site)); then
         ui_feedback '没有需要应用的变更'; return 0
     fi
-    if ((setup && with_fw && with_jobs)); then ui_row 安全防护 '保留现有策略，新装仅观察'; fi
+    if ((setup && with_fw && with_jobs)); then initial_security_summary
+    elif [[ -n ${INITIAL_SECURITY:-} ]]; then ui_row 安全防护 '当前组件选择不应用防护配置'; fi
     if ((plan_want[1] && !plan_want[4])); then
         if ((setup || change)); then dns_agh_preflight planned || { ui_pause; return 0; }
         elif ((drop[4])); then dns_agh_preflight || { ui_pause; return 0; }; fi
@@ -538,6 +560,11 @@ install_review() {
 
 install_new_schedule() {
     local DAILY_AGH DAILY_ACME DAILY_BARK
+    if [[ ${INITIAL_READY:-0} == 1 && -n ${INITIAL_MAINTENANCE:-} ]]; then
+        daily_ensure '' selected || return 1
+        job_rotation ensure
+        return
+    fi
     daily_load
     DAILY_AGH=false DAILY_ACME=false DAILY_BARK=false
     if ((plan_want[4])); then DAILY_AGH=true; fi

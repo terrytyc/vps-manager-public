@@ -1,4 +1,66 @@
 DAILY_JOB=/etc/cron.d/xray-manager
+profile_system_data() {
+    python3 -ISB - "$@" <<'PY'
+@@file tools/profile_system.py
+PY
+}
+profile_schedule_load() {
+    local row agh=false bark=false acme=false
+    row=$(profile_system_data maintenance 3<<<"$INITIAL_MAINTENANCE") || return 1
+    read -r PROFILE_DAILY_TIME DAILY_OS DAILY_AGH DAILY_XRAY DAILY_GEO DAILY_ACME DAILY_BARK <<<"$row" || return 1
+    if [[ ${MODE:-full} == light ]]; then
+        if [[ $DAILY_OS == default ]]; then
+            if [[ ${LIGHT_AGH:-0} == 1 ]]; then agh=true; fi
+            daily_light_defaults "$agh" || return 1
+        fi
+        daily_check_mode light || return 1
+    elif [[ ${1:-} == selected ]]; then
+        if ((plan_want[4])); then agh=true; fi
+        if ((plan_want[5])) && [[ $ownership != external ]]; then bark=true; fi
+        if ((plan_want[3])) && [[ ${new_acme:-0} == 1 || -s $CERT_DIR/.acme/active ]]; then acme=true; fi
+        if [[ $DAILY_OS == default ]]; then
+            DAILY_OS=true DAILY_XRAY=true DAILY_GEO=true DAILY_AGH=$agh DAILY_BARK=$bark DAILY_ACME=$acme
+        elif [[ $DAILY_AGH == true && $agh == false || $DAILY_ACME == true && $acme == false ||
+                $DAILY_BARK == true && $bark == false ]]; then
+            log '维护计划包含未选择的受管组件，请调整组件、初装文件或取消新建计划。'
+            return 1
+        fi
+    elif [[ $DAILY_OS == default ]]; then
+        DAILY_OS=true DAILY_AGH=true DAILY_XRAY=true DAILY_GEO=true DAILY_ACME=true DAILY_BARK=true
+    fi
+}
+profile_system_validate() (
+    if [[ -n ${INITIAL_MAINTENANCE:-} ]]; then profile_schedule_load || return 1; fi
+    if [[ -n ${INITIAL_TUNING:-} ]]; then profile_system_data tuning 3<<<"$INITIAL_TUNING" >/dev/null || return 1; fi
+)
+profile_maintenance_json() (
+    local at=''
+    daily_edit_load || return 1
+    # 旧式定时任务遇到夏令时，其下一次执行时间可能与用户设置的北京时间不同。
+    if at=$(daily_checked_time inspect configured); then
+        daily_enabled || return 1
+    elif [[ $? != 1 ]] || daily_enabled; then
+        log '维护计划与开关不一致，请在 5 → 3 核对。'
+        return 1
+    fi
+    { printf '%s\n' "$at"; daily_json; } | jq -cneR '
+        input as $at | input | fromjson | {items: [to_entries[] | select(.value) | .key]}
+        | if $at=="" then . else .time=$at end'
+)
+# 已有计划优先。文件仅在首次新建统一维护计划时使用，不能接管其他任务。
+profile_schedule_apply() (
+    profile_schedule_load "${1:-}" || return 1
+    daily_require_components || return 1
+    daily_commit "$PROFILE_DAILY_TIME"
+)
+profile_schedule_row() (
+    profile_schedule_load "${1:-}" || return 1
+    if daily_enabled; then
+        ui_row 每日维护 "北京时间 $PROFILE_DAILY_TIME" "$(daily_items)"
+        if [[ $DAILY_OS == true ]]; then ui_row 系统重启 '系统更新后按需重启'; fi
+    else ui_row 每日维护 '按初装文件停用全部项目'; fi
+    if [[ ${MODE:-full} != light && $DAILY_ACME == false ]]; then ui_warn '自动续期已关闭，请自行安排证书续期。'; fi
+)
 daily_light_defaults() {
     local agh=${1:-} xray=true
     if [[ -z $agh ]]; then
@@ -270,7 +332,9 @@ daily_verify() (
             return 1
         fi
         case ${1:-} in
-            time) TZ=Asia/Shanghai date -d "@$next" +%H:%M ;;
+            time)
+                if [[ ${3:-} == configured ]]; then printf '%s' "$at"
+                else TZ=Asia/Shanghai date -d "@$next" +%H:%M; fi ;;
             next) printf '%s %s' "$at" "$next" ;;
         esac
     else
@@ -284,7 +348,7 @@ daily_checked_time() {
     if [[ ${1:-} != inspect && ! -e $STATE_DIR/daily.json && ! -L $STATE_DIR/daily.json ]]; then
         if daily_is_scheduled 2>/dev/null; then return 2; else return $?; fi
     fi
-    value=$(daily_verify time "${1:-}" 2>/dev/null) || {
+    value=$(daily_verify time "${1:-}" "${2:-}" 2>/dev/null) || {
         if [[ $? == 3 && ${1:-} == inspect ]]; then return 3; fi
         return 2
     }
@@ -382,6 +446,10 @@ daily_ensure() {
     daily_present || present=$?
     ((present<2)) || { log '无法确认现有维护计划'; return 1; }
     if ((present==1)); then
+        if [[ ${INITIAL_READY:-0} == 1 && -n ${INITIAL_MAINTENANCE:-} && ( $profile == full || $profile == light || $profile == selected ) ]]; then
+            profile_schedule_apply "$profile"
+            return
+        fi
         daily_load || return 1
         case $profile in
             cert) DAILY_OS=false DAILY_AGH=false DAILY_XRAY=false DAILY_GEO=false DAILY_BARK=false ;;

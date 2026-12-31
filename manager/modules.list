@@ -66,6 +66,7 @@ ui/overview.sh
 ui/cache.sh
 ui/nodes.sh
 operations/backup.sh
+operations/profile.sh
 operations/restore.sh
 operations/restore_checks.sh
 operations/restore_apply.sh

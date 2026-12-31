@@ -195,9 +195,13 @@ agh_prepare_initial_account() {
     export -n INSTALL_AGH_PASSWORD
     hash_out=${INSTALL_AGH_HASH:-}
     generated_out=''
-    # 已有主机单独补装时可沿用初装文件。向导已选择随机或手填时不再读取。
+    # 单独补装时一次读取同一份初装文件。向导已选的文件、随机和手填草稿均不再读取。
     if [[ -z $hash_out && -z $INSTALL_AGH_PASSWORD && ${INITIAL_READY:-0} != 1 ]]; then
-        hash_out=$(initial_agh_hash) || die '初装文件中的 AdGuard Home 密码设置无效。'
+        local -a fields
+        mapfile -t fields < <(initial_data agh_install "$INITIAL_FILE")
+        [[ ${#fields[@]} == 3 && ${fields[2]} == end ]] || die '初装文件中的 AdGuard Home 设置无效。'
+        hash_out=${fields[0]} INITIAL_AGH_DNS=${fields[1]}
+        profile_dns_validate || die '初装文件中的 AdGuard Home DNS 设置无效。'
     fi
     if [[ -n $hash_out ]]; then
         [[ -z $INSTALL_AGH_PASSWORD && $hash_out =~ ^\$2[aby]\$12\$[./A-Za-z0-9]{53}$ ]] ||
@@ -224,7 +228,7 @@ agh_new_config() (
     agh_prepare_initial_account digest generated
     agh_template | sed "s/__MANAGED_DOMAIN__/$DOMAIN/g" | while IFS= read -r line; do
         printf '%s\n' "${line/__ADMIN_HASH__/$digest}"
-    done >"$WORK/agh.yml" || die '生成 AdGuard Home 配置失败。'
+    done | profile_agh_render >"$WORK/agh.yml" || die '生成 AdGuard Home 配置失败。'
     # 先发布仅 root 可读的随机凭据，避免配置已生效却无法取回密码。
     if [[ -n $generated ]]; then
         tmp=$(mktemp "$STATE_DIR/.agh-initial.XXXXXXXX") || die '无法创建初始凭据文件。'

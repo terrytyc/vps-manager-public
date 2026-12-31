@@ -65,13 +65,27 @@ initial_manual() {
         fi
     fi
 }
+initial_security_mode() {
+    if guard_present; then printf '保留现有策略'
+    else profile_security_label; fi
+}
+initial_security_summary() {
+    local label
+    label=$(initial_security_mode) || return 1
+    ui_row '安全防护' "$label"
+    if [[ $label == 主动拦截 ]]; then ui_warn '将启用拦截。请确认新机管理地址和白名单适用。'; fi
+}
 initial_summary() {
+    if [[ -n ${INITIAL_XRAY_DNS:-} ]]; then ui_row 'Xray DNS' '使用本次草稿的分流设置'; fi
     if (( $1 )) && [[ ! -e $AGH_CONF ]]; then
+        if [[ -n ${INITIAL_AGH_DNS:-} ]]; then ui_row 'AdGuard DNS' '按文件设置，未指定的列表沿用默认值'; fi
         if [[ -n $INSTALL_AGH_HASH || -n $INSTALL_AGH_PASSWORD ]]; then ui_row 'AdGuard Home' '使用指定的新账号密码'
         else ui_row 'AdGuard Home' '随机密码，安装后从管理目录的 agh-initial.txt 取回'; fi
     fi
     if (( $2 )) && [[ ! -e $STATE_DIR/notify.json ]]; then
-        if [[ -n $INSTALL_BARK_TOKEN ]]; then ui_row 'Bark 通知' '使用已提供的令牌，启用定时通知'
+        if [[ -n $INSTALL_BARK_TOKEN && ${INSTALL_BARK_ENABLED:-} == false ]]; then
+            ui_row 'Bark 通知' '保留设备令牌，关闭定时通知'
+        elif [[ -n $INSTALL_BARK_TOKEN ]]; then ui_row 'Bark 通知' '使用已提供的令牌，启用定时通知'
         else ui_row 'Bark 通知' '未提供设备令牌，推送关闭'; fi
     fi
 }

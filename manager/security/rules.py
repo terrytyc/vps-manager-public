@@ -142,6 +142,28 @@ def validate(cfg):
     return cfg
 
 
+PROFILE_FIELDS = ("installed", "mode", "rules", "allow", "notify")
+
+
+def profile_config(data):
+    """Merge selected preferences with fresh defaults, never import bans or runtime state."""
+    require(type(data) is dict and data.keys() <= set(PROFILE_FIELDS))
+    cfg = defaults()
+    installed = data.get("installed", True)
+    cfg.update(installed=installed, mode=data.get("mode", "observe" if installed else "off"),
+               allow=data.get("allow", []))
+    rules, notify = data.get("rules", {}), data.get("notify", {})
+    require(type(rules) is dict and type(notify) is dict)
+    for name, values in rules.items():
+        require(name in cfg["rules"] and type(values) is dict)
+        cfg["rules"][name].update(values)
+    cfg["notify"].update(notify)
+    validate(cfg)
+    # A previously accepted mapped /96 is only supported for removal on its original host.
+    require("::ffff:0:0/96" not in cfg["allow"])
+    return cfg
+
+
 def change_setting(cfg, section, key, value):
     if section == "notify":
         rules = cfg["notify"]

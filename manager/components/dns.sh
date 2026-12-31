@@ -4,6 +4,44 @@ dns_default() {
     printf '%s\n' '{"servers":["tcp+local://127.0.0.1:53335","8.8.8.8"],"disableCache":true}'
 }
 
+agh_dns_address_python() {
+    cat <<'PY'
+@@file tools/agh_dns_address.py
+PY
+}
+profile_dns_python() {
+    agh_dns_address_python
+    cat <<'PY'
+@@file tools/profile_dns.py
+PY
+}
+# 新机预检仅用标准库。地址可能含私有查询参数，传入、返回均走私有描述符。
+profile_dns_validate() {
+    if [[ -n ${INITIAL_AGH_DNS:-} ]]; then
+        python3 -ISB <(profile_dns_python) check "${MODE:-full}" 3<<<"$INITIAL_AGH_DNS" 4<<<"${DOMAIN:-}" || return 1
+    fi
+    if [[ -n ${INITIAL_XRAY_DNS:-} ]]; then
+        python3 -ISB <(profile_dns_python) xray <<<"$INITIAL_XRAY_DNS" >/dev/null || return 1
+    fi
+}
+profile_xray_dns_json() {
+    python3 -ISB <(profile_dns_python) xray <<<"$DNS_JSON"
+}
+profile_agh_read() {
+    if [[ ! -e $AGH_CONF && ! -L $AGH_CONF ]]; then
+        if [[ $1 == agh ]]; then echo null; fi
+        return 0
+    fi
+    agh_config_safe || return 1
+    python3 -IB <(profile_dns_python) "$1" "${MODE:-full}" 4<<<"${DOMAIN:-}" <"$AGH_CONF"
+}
+profile_agh_dns_json() { profile_agh_read agh; }
+profile_agh_hash() { profile_agh_read hash; }
+profile_agh_render() {
+    if [[ -z ${INITIAL_AGH_DNS:-} ]]; then cat; return; fi
+    python3 -ISB <(profile_dns_python) render "${MODE:-full}" 3<<<"$INITIAL_AGH_DNS" 4<<<"${DOMAIN:-}"
+}
+
 render_dns() {
     jq --indent 2 -e '
         .servers |= map(if type=="object" then select(.enabled!=false) | del(.enabled)
@@ -32,12 +70,16 @@ dns_agh_preflight() {
         if light_installed; then profile=light; fi
     else
         strategy=$DOMAIN_STRATEGY
-        # 新机可在没有 jq 的情况下选用内置 DNS。自定义编辑器已准备临时 jq。
-        if ! command -v jq >/dev/null && [[ $DNS_JSON == "$(dns_default)" ]]; then
-            ui_warn 'Xray 默认使用本机 53335 和 8.8.8.8。不安装 AdGuard Home 时请确认其他 DNS 可用。'
-            return 0
+        # 无 jq 的新机也可预览已校验的文件草稿。impact 自行跳过停用项。
+        if ! command -v jq >/dev/null; then
+            if [[ $DNS_JSON == "$(dns_default)" ]]; then
+                ui_warn 'Xray 默认使用本机 53335 和 8.8.8.8。不安装 AdGuard Home 时请确认其他 DNS 可用。'
+                return 0
+            fi
+            dns=$(profile_xray_dns_json) || die '无法核对 Xray DNS 草稿，请检查分流设置。'
+        else
+            dns=$(render_dns | jq -ce '.dns') || die '无法核对 Xray DNS 草稿，请检查分流设置。'
         fi
-        dns=$(render_dns | jq -ce '.dns') || die '无法核对 Xray DNS 草稿，请检查分流设置。'
     fi
     if [[ -s ${AGH_CONF:-} ]] && endpoint=$(agh_admin_data endpoint 2>/dev/null); then port=${endpoint##* }; fi
     impact=$(dns_agh_impact "$dns" "$port" "$profile") || impact=unknown
@@ -134,10 +176,12 @@ dns_edit() {
             return 0
         fi
     fi
-    next=$(jq -c --arg a "$addr" --argjson p "$port" '
+    # DNS URL 的路径和查询参数可能含私密值，编辑时也只通过描述符传递。
+    next=$(jq -c --rawfile raw /dev/fd/3 --argjson p "$port" '
+        ($raw | rtrimstr("\n")) as $a |
         if $p==null and .address==$a then .
-        elif $p==null then del(.port) else .port=$p end | .address=$a' <<<"$old")
-    DNS_JSON=$(jq -c --argjson i "$idx" --argjson s "$next" '.servers[$i]=$s' <<<"$DNS_JSON")
+        elif $p==null then del(.port) else .port=$p end | .address=$a' 3<<<"$addr" <<<"$old")
+    DNS_JSON=$(jq -cs --argjson i "$idx" '.[1] as $s | .[0] | .servers[$i]=$s' <<<"$DNS_JSON $next")
     dns_keep_equivalent "$initial"
     if [[ $DNS_JSON == "$initial" ]]; then ui_feedback '该项无变化。'; fi
 }

@@ -55,10 +55,13 @@ notify_read() {
         if [[ $bn_use_default == false || ( $mode == scheduled && $bn_enabled == false ) ]]; then return 0; fi
     fi
     if [[ $mode == local ]]; then return 0; fi
-    bn_token=$(initial_bark_token) || return 1
+    # 旧部署可能没有 notify.json。一次读取令牌及其初始开关，已有开关始终优先。
+    local preset
+    row=$(initial_bark_token bark_notify) || return 1
+    IFS=$'\t' read -r bn_token preset <<<"$row"
     if [[ -n $bn_token ]]; then
         notify_valid "$bn_token" || return 1
-        if ((!saved)); then bn_enabled=true; fi
+        if ((!saved)); then bn_enabled=${preset:-true}; fi
     fi
 }
 # 定时维护和安全通知共用设备。关闭定时通知只改 enabled，保留自定义令牌或默认值引用。
