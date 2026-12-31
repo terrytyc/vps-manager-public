@@ -2,8 +2,7 @@
 agh_edit_begin() {
     set +x
     agh_config_safe || die 'AdGuard Home 配置文件缺失或路径异常。'
-    [[ -f $AGH_BIN && -x $AGH_BIN && ! -L $AGH_BIN && -d $AGH_WORK && ! -L $AGH_WORK &&
-       -s $AGH_CONF && ! -L $AGH_CONF && ! -L ${AGH_CONF%/*} ]] ||
+    [[ -f $AGH_BIN && -x $AGH_BIN && ! -L $AGH_BIN && -d $AGH_WORK && ! -L $AGH_WORK ]] ||
         die '请先检查 AdGuard Home 程序和配置。'
     if ! python3 -I -c 'import yaml' >/dev/null 2>&1; then
         yesno '编辑需要 python3-yaml。现在安装该依赖？' n || { ui_feedback '已取消，未安装依赖。'; return 1; }
@@ -17,18 +16,8 @@ agh_edit_begin() {
     exec 5<&0
     install -m 0600 "$AGH_CONF" "$WORK/agh-edit.origin" || die '读取原始配置失败。'
 }
-agh_edit_python() {
-    cat <<'PY'
-@@file tools/agh_edit_python.py
-@@file tools/agh_filter_python.py
-PY
-    agh_settings_python
-    cat <<'PY'
-@@file tools/agh_edit_python_part2.py
-PY
-}
 agh_edit_view() {
-    python3 -I <(agh_edit_python) view "$1" "$2" "$WORK/agh-edit.origin" "$WORK/agh-edit.candidate" "$CERT_DIR"
+    vps_engine agh_editor view "$1" "$2" "$WORK/agh-edit.origin" "$WORK/agh-edit.candidate" "$CERT_DIR"
 }
 agh_edit_apply() (
     set +x
@@ -37,7 +26,7 @@ agh_edit_apply() (
     local tmp='' active=0 stopped=0 probe='' initial_file=''
     [[ -s $src ]] || die '未读取原配置。'
     rm -f -- "$dst" "$dst.changed" "$dst.tls" "$dst.invalidate"
-    python3 -I <(agh_edit_python) change "$1" "$2" "$src" "$dst" "$CERT_DIR" "$AGH_WORK" || exit 1
+    vps_engine agh_editor change "$1" "$2" "$src" "$dst" "$CERT_DIR" "$AGH_WORK" || exit 1
     if [[ ! -f $dst.changed ]]; then ui_feedback '配置未改变。'; exit 0; fi
     if [[ -f $dst.invalidate ]]; then
         initial_file=$STATE_DIR/agh-initial.txt
@@ -59,13 +48,11 @@ agh_edit_apply() (
     ui_report
     lock_manager || exit 1
     if light_installed; then light_agh_check "$dst" || exit 1; fi
-    if ! agh_config_safe || ! cmp -s "$src" "$AGH_CONF"; then die '配置已被修改，请重新检查。'; fi
     agh_update_layout || die '请先执行 --repair-agh 核对服务账号和目录权限。'
     if systemctl is-active --quiet AdGuardHome; then
         ((active)) || die '服务状态已改变，请重新操作。'
         agh_guard_unit
     elif ((active)); then die '服务状态已改变，请重新操作。'; fi
-    if [[ -n $name ]]; then cert_ready "$CERT_DIR" "$name" || die '证书已变化，请重新检查。'; fi
     agh_edit_cleanup() {
         if [[ -n $tmp ]]; then rm -f -- "$tmp"; fi
         if ((revoke)); then agh_release_cert_access || log '未能撤销本次证书授权，请核对。'; fi
@@ -81,12 +68,11 @@ agh_edit_apply() (
     fi
     agh_check_as_user "$AGH_BIN" "$dst" || die 'AdGuard Home 未通过候选校验，未改动当前配置。'
     cb_before edit agh || die 'AdGuard Home 备份失败，未应用。'
-    cmp -s "$src" "$AGH_CONF" || die '备份期间配置已改变，请重新确认。'
     if ((active)); then
         stopped=1
         systemctl stop AdGuardHome || die '无法停止服务，未提交。'
     fi
-    if ! agh_config_safe || ! cmp -s "$src" "$AGH_CONF"; then die '停止期间配置另有变化，已保留最新内容。'; fi
+    if ! agh_config_safe || ! cmp -s "$src" "$AGH_CONF"; then die '配置已被修改，已保留最新内容。'; fi
     tmp=$(mktemp "$dir/.agh-settings.XXXXXXXX") || exit 1
     install -m 0600 -o "$AGH_USER" -g "$AGH_GROUP" "$dst" "$tmp" || exit 1
     mv -fT "$tmp" "$AGH_CONF" || die '配置写入失败。'
@@ -109,12 +95,6 @@ agh_edit_apply() (
     if [[ $before_tls == @agh* && $after_tls != @agh* ]]; then agh_release_cert_access || exit 1; fi
     log 'AdGuard Home 配置已保存。'
 )
-agh_settings_python() {
-    agh_dns_address_python
-    cat <<'PY'
-@@file tools/agh_settings_python.py
-PY
-}
 # y 始终表示开启，n 始终表示关闭。这里只提示改变当前值所需的按键。
 agh_setting_prompt() {
     local field=$1 current=$2

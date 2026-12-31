@@ -1,20 +1,18 @@
-# 将只读快照转换成具名操作，提交时核对快照与待发布内容。
+# 每份候选只算一次。向导把 actions 留给本次提交，直接部署则在生成候选后计算。
 build_plan() {
-    local phase=$1 mode=$2
-    local -n out=$3
-    local xr=0 ng=0 k v
-    local -a profile=()
-    local result=$STAGE/.plan.rows
+    local -n out=$1
+    local xr=0 ng=0 k v rows
     systemctl is-active --quiet xray && xr=1
-    if is_light; then profile=(--light)
+    if is_light; then ng=-
     else systemctl is-active --quiet nginx && ng=1; fi
-    vps_engine plan "$phase" "$STAGE" "$mode" "$xr" "$ng" "${FORCE_SERVICES:-0}" "${NEW_NGINX:-0}" "${profile[@]}" \
+    rows=$(vps_engine plan "$STAGE" "$xr" "$ng" "${FORCE_SERVICES:-0}" "${NEW_NGINX:-0}" \
         "$CONF" "$STATE_DIR/settings.json" "$UNIT" "$ROTATE" "$SITE" "$BARK_SITE" "$NG_MAIN" \
-        "${UNIT%/*}/nginx.service.d/override.conf" "${ROTATE%/*}/nginx" >"$result" || return 1
+        "${UNIT%/*}/nginx.service.d/override.conf" "${ROTATE%/*}/nginx") || return 1
+    out=()
     while IFS=$'\t' read -r k v; do
         [[ -n $k ]] || return 1
         out["$k"]=$v
-    done <"$result"
+    done <<<"$rows"
     [[ -n ${out[@xray]:-} && -n ${out[@nginx]:-} ]]
 }
 service_caption() {

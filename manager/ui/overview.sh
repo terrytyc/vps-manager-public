@@ -32,12 +32,18 @@ ui_component() {
     if [[ -n ${3:-} ]]; then ui_pad "$2" "$col"; printf '%s\n' "$3"
     else printf '%s\n' "$2"; fi
 }
+# 概览只读取一次管理参数，域名或端口无效不妨碍展示其余字段。
+overview_settings() {
+    jq -er '[(if .version==2 and .MODE=="light" then 1 else 0 end),
+        ((.DOMAIN | strings | select(test("^[A-Za-z0-9.-]{1,253}$"))) // "读取失败"),
+        ((.SERVER_IP | strings | select(test("^[0-9A-Fa-f:.]{2,45}$"))) // "待核对"),
+        ((try ([.P_VIS,.P_REAL,.P_TLS] | map(tonumber) |
+            select(all(.[]; .>=0 and .<=65535 and .==floor)) | join(" "))) // "")] | @tsv' "$1" 2>/dev/null
+}
 # 只取一次监听快照，按进程和实际依赖计数。完整 TLS/配置检查由 --health 执行。
 ui_entry_status() {
-    local ports snapshot tls_port shared=0 direct=0 proxy=0 light=${2:-0}
-    ports=$(jq -er '[.P_VIS,.P_REAL,.P_TLS] | map(tonumber) |
-        select(all(.[]; . >= 0 and .<=65535 and .==floor)) | @tsv' "$1" 2>/dev/null) || return 1
-    tls_port=${ports##*$'\t'}
+    local ports=$1 snapshot tls_port=${1##* } shared=0 direct=0 proxy=0 light=${2:-0}
+    [[ -n $ports ]] || return 1
     if ((light)); then
         [[ $tls_port == 0 ]] || return 1
     else
@@ -47,7 +53,6 @@ ui_entry_status() {
     fi
     snapshot=$(ss -H -lntup 2>/dev/null) || return 1
     awk -v ports="$ports" -v shared="$shared" -v direct="$direct" -v proxy="$proxy" -v light="$light" '
-        BEGIN { if (split(ports,p)!=3) exit 1 }
         $1=="udp" && $2=="UNCONN" {
             n=$5; sub(/^.*:/,"",n)
             if (index($0,"\"xray\"")) ux[n]=1
@@ -59,7 +64,7 @@ ui_entry_status() {
             if (index($0,"\"nginx\"")) ng[n]=1
         }
         END {
-            if (length(p)!=3) exit 1
+            if (split(ports,p)!=3) exit 1
             if (light) {
                 ok=x[443]+0
                 total=1
@@ -119,14 +124,17 @@ overview_collect() {
     OVERVIEW=()
     if [[ -x $XRAY ]]; then xr=$("$XRAY" version 2>/dev/null | awk 'NR==1{print $2}') || xr=''; fi
     xray_state=$(service_display_state xray)
-    if light_installed "$settings"; then
-        light=1 OVERVIEW[mode]=light OVERVIEW[nginx_state]=unknown
-        OVERVIEW[server_ip]=$(jq -er '.SERVER_IP | strings | select(test("^[0-9A-Fa-f:.]{2,45}$"))' "$settings" 2>/dev/null) || OVERVIEW[server_ip]=待核对
+    local row host=读取失败 ip ports=''
+    if [[ -s $settings && ! -L $settings ]] && row=$(overview_settings "$settings"); then
+        read -r light host ip ports <<<"$row"
+    fi
+    if ((light)); then
+        OVERVIEW[mode]=light OVERVIEW[nginx_state]=unknown OVERVIEW[server_ip]=$ip
     else
         if command -v nginx >/dev/null; then ng=$(nginx_display_version) || ng=''; fi
         OVERVIEW[nginx_state]=$(service_display_state nginx)
     fi
-    if [[ -x ${AGH_BIN:-${AGH_CONF%/*}/AdGuardHome} ]]; then av=$(agh_display_version "${AGH_BIN:-${AGH_CONF%/*}/AdGuardHome}") || av=''; fi
+    if [[ -x $AGH_BIN ]]; then av=$(agh_display_version "$AGH_BIN") || av=''; fi
     if ((light)) && ! patrol_agh_expected; then OVERVIEW[agh_state]=absent
     else OVERVIEW[agh_state]=$(service_display_state AdGuardHome); fi
     stack_badges_collect
@@ -153,8 +161,8 @@ overview_collect() {
         else listeners='Xray 卸载状态异常'; fi
         if ((!light)); then domain=$(site_cert_domain 2>/dev/null) || domain=未部署; fi
     elif [[ -s $settings && -s $CONF/01_reality_vision_443.json ]]; then
-        domain=$(jq -er '.DOMAIN | strings | select(length>0 and length<=253 and test("^[A-Za-z0-9.-]+$"))' "$settings" 2>/dev/null) || domain='读取失败'
-        listeners=$(ui_entry_status "$settings" "$light") || listeners=待核对
+        domain=$host
+        listeners=$(ui_entry_status "$ports" "$light") || listeners=待核对
     elif [[ -e $settings || -e $CONF/01_reality_vision_443.json ]]; then
         domain=配置不完整; listeners=待核对
     fi

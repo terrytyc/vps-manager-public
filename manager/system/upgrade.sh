@@ -192,16 +192,15 @@ agh_update_state() {
 }
 # 更新由受管脚本下载和校验，服务账号无权修改 /usr/local/bin。
 agh_update_checked() (
-    local state=$1 revision installed dir
-    revision=$(ri_agh_revision) || return 1
-    [[ $revision == "$state "* ]] || die 'AdGuard Home 状态已变化，取消更新'
+    local state=$1 installed dir
+    [[ $(ri_agh_state) == "$state" ]] || die 'AdGuard Home 状态已变化，取消更新'
     installed=$(ri_agh_version "$AGH_BIN") || return 1
     dir=$(mktemp -d "$WORK/agh-update.XXXXXXXX") || return 1
     trap '[[ $dir == "$WORK"/agh-update.???????? ]] && rm -rf -- "$dir"' EXIT
     (AGH_BIN=$dir/AdGuardHome WORK=$dir agh_fetch "$installed") || return 1
     [[ -f $dir/AdGuardHome ]] || return 0
     agh_check_as_user "$dir/AdGuardHome" "$AGH_CONF" || return 1
-    agh_publish_candidate "$dir/AdGuardHome" "$revision"
+    agh_publish_candidate "$dir/AdGuardHome" "$state"
 )
 # 共用更新流程。调用端决定启用的项目、通知时机，以及是否提交整机重启。
 os_update_agh() {

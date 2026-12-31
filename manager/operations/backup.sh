@@ -66,18 +66,13 @@ cb_storage() {
     job_rule=$(render_job_rotation) || return 1
     weekly_rule=$(render_job_rotation weekly) || return 1
     legacy_rule=$(render_job_rotation legacy) || return 1
-    case $1 in
-        preview|recheck|apply|seed|seed-retained)
-            if [[ " $* " == *' agh '* ]]; then
-                agh_unit=$(agh_render_unit) || return 1
-                agh_legacy=$(agh_render_unit legacy) || return 1
-            fi ;;
-    esac
+    if [[ $1 == preview && " $* " == *' agh '* ]]; then
+        agh_unit=$(agh_render_unit) || return 1
+        agh_legacy=$(agh_render_unit legacy) || return 1
+    fi
     CB_AGH_UNIT=$agh_unit CB_AGH_LEGACY=$agh_legacy \
     CB_JOB_WEEKLY=$weekly_rule CB_JOB_LEGACY=$legacy_rule \
-    CB_JOB_RULE=$job_rule CB_XRAY_REMOVED=$detached python3 -I - "$cb_home" "$@" <<'PY_COMPONENTS'
-@@file tools/cb_storage.py
-PY_COMPONENTS
+    CB_JOB_RULE=$job_rule CB_XRAY_REMOVED=$detached vps_engine cb_storage "$cb_home" "$@"
 }
 cb_available() {
     if [[ ${2:-} != restore ]]; then cb_engine available "$@"; return; fi
@@ -96,15 +91,7 @@ cb_available() {
     if ((retry)) && [[ ${3:-} == menu ]]; then printf 'retry: '; fi
     printf '%s\n' "$scope"
 }
-cb_list() { cb_engine list; }
-cb_cli_list() {
-    cb_list | python3 -I -c '
-import sys,json
-for line in sys.stdin:
-    x=json.loads(line)
-    print(x["id"], x["kind"], " ".join(x["components"]), x["note"], sep="  ")
-'
-}
+cb_cli_list() { cb_engine list; }
 cb_cli_restore() {
     local id scope
     local -a selected=()
@@ -122,11 +109,6 @@ cb_policy_save() {
     [[ $# == 2 && -n $2 ]] || die '缺少预期备份策略，请重新打开菜单'
     ui_report
     lock_manager
-    local current
-    current=$(cb_policy) || die '无法读取自动备份策略'
-    jq -e --argjson expected "$2" '.==$expected' <<<"$current" >/dev/null ||
-        die '策略已被修改，请重新打开菜单'
-    if jq -e --argjson next "$1" '.==$next' <<<"$current" >/dev/null; then log '  自动备份策略无变化。'; return 0; fi
     cb_before edit system || die '修改策略前备份失败，设置未更改'
     cb_engine policy-write "$1" "$2" || die '策略未保存'
     log '  已保存自动备份策略。'
@@ -172,7 +154,7 @@ cb_prune() {
     log '  已清理过期组件。'
 }
 cb_sysinfo() {
-    local at=none cb_ports='' status rows cb_fw_entries=''
+    local at=none status rows cb_fw_entries=''
     if [[ " $* " == *' system '* ]]; then
         if daily_is_scheduled; then
             at=$(xm_schedule_time "${daily_backup_mode:-}") || { log '  维护计划不明确，请核对任务。'; return 1; }
@@ -183,18 +165,14 @@ cb_sysinfo() {
         if command -v ufw >/dev/null; then
             status=$(LC_ALL=C ufw status numbered) || return 1
             if [[ $status == 'Status: active'* ]]; then
-                # 旧清单只记录数字端口。保留该索引，另记协议及地址族，避免同号 TCP 掩盖 UDP 缺失。
                 rows=$(ufw_list "$status") || return 1
-                cb_ports=$(awk '$3==1{print int($2)}' <<<"$rows" | sort -nu | paste -sd, -) || return 1
                 cb_fw_entries=$(awk '$3==1{printf "\"%s/%d\"\n",$2,$4}' <<<"$rows" | LC_ALL=C sort -u | paste -sd, -) || return 1
             elif [[ $status != 'Status: inactive'* ]]; then
                 return 1
             fi
         fi
-        printf '{"time":"%s","ports":[%s],"ufw":[%s]}\n' "$at" "$cb_ports" "$cb_fw_entries"
-        return
     fi
-    printf '{"time":"%s","ports":[%s]}\n' "$at" "$cb_ports"
+    printf '{"time":"%s","ufw":[%s]}\n' "$at" "$cb_fw_entries"
 }
 
 # 复制前后逐文件校验，Bark 注册库写入期间发生变化就放弃该份副本并重试。

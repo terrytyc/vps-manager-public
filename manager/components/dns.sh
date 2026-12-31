@@ -6,36 +6,25 @@ dns_default() {
     printf '%s\n' '{"servers":["tcp+local://127.0.0.1:53335","8.8.8.8"],"disableCache":true}'
 }
 
-agh_dns_address_python() {
-    cat <<'PY'
-@@file tools/agh_dns_address.py
-PY
-}
-profile_dns_python() {
-    agh_dns_address_python
-    cat <<'PY'
-@@file tools/profile_dns.py
-PY
-}
 # 新机预检仅用标准库。地址可能含私有查询参数，传入、返回均走私有描述符。
 profile_dns_validate() {
     if [[ -n ${INITIAL_AGH_DNS:-} ]]; then
-        python3 -ISB <(profile_dns_python) check "${MODE:-full}" 3<<<"$INITIAL_AGH_DNS" 4<<<"${DOMAIN:-}" || return 1
+        vps_engine profile_dns check "${MODE:-full}" 3<<<"$INITIAL_AGH_DNS" 4<<<"${DOMAIN:-}" || return 1
     fi
     if [[ -n ${INITIAL_XRAY_DNS:-} ]]; then
-        python3 -ISB <(profile_dns_python) xray <<<"$INITIAL_XRAY_DNS" >/dev/null || return 1
+        vps_engine profile_dns xray <<<"$INITIAL_XRAY_DNS" >/dev/null || return 1
     fi
 }
 profile_xray_dns_json() {
-    python3 -ISB <(profile_dns_python) xray <<<"$DNS_JSON"
+    vps_engine profile_dns xray <<<"$DNS_JSON"
 }
 profile_agh_read() {
     agh_config_safe || return 1
-    python3 -IB <(profile_dns_python) agh "${MODE:-full}" 4<<<"${DOMAIN:-}" <"$AGH_CONF"
+    vps_engine profile_dns agh "${MODE:-full}" 4<<<"${DOMAIN:-}" <"$AGH_CONF"
 }
 profile_agh_render() {
     if [[ -z ${INITIAL_AGH_DNS:-} ]]; then cat; return; fi
-    python3 -ISB <(profile_dns_python) render "${MODE:-full}" 3<<<"$INITIAL_AGH_DNS" 4<<<"${DOMAIN:-}"
+    vps_engine profile_dns render "${MODE:-full}" 3<<<"$INITIAL_AGH_DNS" 4<<<"${DOMAIN:-}"
 }
 
 render_dns() {

@@ -17,10 +17,9 @@ config_apply_read() {
     cfg_target[@ufw]=${BASH_REMATCH[4]}
 }
 config_apply_summary() {
-    local -A cfg_saved=()
+    local -n cfg_saved=$1
     local -a cfg_labels=()
     local IFS=、
-    config_apply_read cfg_saved || return 1
     if [[ ${cfg_saved[@daemon]} == 1 ]]; then cfg_labels+=(systemd); fi
     if [[ ${cfg_saved[@xray]} != keep ]]; then cfg_labels+=(Xray); fi
     if [[ ${cfg_saved[@nginx]} != keep ]]; then cfg_labels+=(Nginx); fi
@@ -46,6 +45,7 @@ config_apply_merge() {
         esac
     done
     cfg_planned[@ufw]=${cfg_left[@ufw]}
+    cfg_planned[@pending]=$(config_apply_summary cfg_left)
 }
 config_apply_save() {
     local -n cfg_remaining=$1
@@ -91,7 +91,8 @@ config_apply_finish() {
 config_apply_status() {
     local steps DOMAIN next light=0
     if light_installed; then light=1; fi
-    steps=$(config_apply_summary) || steps='记录异常'
+    local -A saved=()
+    if config_apply_read saved; then steps=$(config_apply_summary saved); else steps='记录异常'; fi
     if [[ ! -s $STATE_DIR/settings.json || ! -x $XRAY || ( $light == 0 && ! -f $NG_MAIN ) ]] || xray_intentionally_absent; then
         next='请到 1 → 1 补齐安装'
     elif ((!light)) && DOMAIN=$(jq -er '.DOMAIN | strings | select(length>0)' "$STATE_DIR/settings.json" 2>/dev/null) &&
@@ -140,13 +141,4 @@ config_restart_xray() {
     fi
     log 'Xray 已重启'
     config_apply_hint
-}
-config_apply_check_preview() {
-    if [[ -f $STAGE/.pending-before ]]; then
-        [[ ! -L $STATE_DIR/config.pending-apply && -f $STATE_DIR/config.pending-apply ]] &&
-            cmp -s "$STAGE/.pending-before" "$STATE_DIR/config.pending-apply" ||
-            die '待应用步骤已变化，请重新预览'
-    elif [[ -s $STAGE/.plan.json ]] && config_apply_pending; then
-        die '存在新的待应用步骤，请先在 1 → 6 核对'
-    fi
 }

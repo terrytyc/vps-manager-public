@@ -63,7 +63,7 @@ initial_resume() {
     jq -ce '.draft' "$file" >"$draft" 2>/dev/null || die '无法读取初装进度。'
     # 复用正常入口校验附加设置，不用初装默认值替换已发布的参数。
     local MODE=$MODE SERVER_IP DOMAIN ID SID PRIV PUB P_VIS P_REAL P_TLS REAL_PATH TLS_PATH DOMAIN_STRATEGY DNS_JSON
-    local LAST_P_VIS LAST_P_REAL LAST_P_TLS TLS_WAS_DISABLED INITIAL_TARGET_FILE
+    local LAST_P_VIS LAST_P_REAL LAST_P_TLS TLS_WAS_DISABLED INITIAL_TARGET_FILE INITIAL_PORTS
     initial_read "$draft" "$MODE" </dev/null || die '初装进度中的设置未通过复核。'
     rm -f -- "$draft"
     log '继续上次未完成的初装，保留已经生效的设置。'

@@ -14,10 +14,9 @@ install_candidate_check() {
 
 # 提交入口只接受本次预览的数组，程序覆盖、配置发布和移除共用一个锁。
 install_apply_plan() (
-    local NEW_NGINX=0 DAILY_DEFER=1 DEFER_FIREWALL=1 RI_TRACK_CONFIG=0 mode=--locked
+    local NEW_NGINX=0 DAILY_DEFER=1 DEFER_FIREWALL=1 RI_TRACK_CONFIG=0
     ui_report
     lock_edit
-    if [[ -n ${STAGE:-} && ! -s $STAGE/.plan.json ]]; then die '安装预览已失效，请重新确认。'; fi
     if config_apply_pending && ((!setup)); then config_apply_hint; return 1; fi
     local update_agh=$((add[4] || drop[4])) update_bark=$((add[5] || drop[5] || ${resume_bark:-0}))
     if ((any_add || any_remove || setup)); then stack_flags "$update_agh" "$update_bark" preflight; fi
@@ -37,8 +36,8 @@ install_apply_plan() (
         cb_before edit nginx || die '站点修复前备份失败'
     fi
     if ((any_replace)); then
-        if ((defer && replace[1])); then mode=--locked-defer-xray; RI_TRACK_CONFIG=1; fi
-        reinstall_flow "$mode" "${replace[@]:1}"
+        RI_TRACK_CONFIG=$((defer && replace[1]))
+        reinstall_apply
     fi
     if ((setup || new_acme || with_jobs)); then stack_pin; fi
     if ((setup)); then

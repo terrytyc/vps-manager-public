@@ -6,9 +6,7 @@ script_update_fetch() {
         --max-time 45 --max-filesize "$max" --retry 1 --retry-max-time 45 -o "$2" "$url/$1"
 }
 script_update_tool() {
-    python3 -IB - "$1" "$SELF" "$WORK" "${@:2}" <<'PY'
-@@file tools/script_update.py
-PY
+    vps_engine script_update "$1" "$SELF" "$WORK" "${@:2}"
 }
 script_update() {
     local mode=$1 result state before expected next

@@ -1,7 +1,11 @@
-# Embedded after agh_dns_address.py. The initial check must work before installing jq or PyYAML.
+# The initial check must work before installing jq or PyYAML.
+import ipaddress
 import json
 import os
+import re
 import sys
+
+from tools.agh_dns_address import dns_addr, dns_self_reference
 
 AGH_KEYS = ('upstream_dns', 'bootstrap_dns', 'fallback_dns')
 

@@ -19,8 +19,8 @@ components_install_ui() {
 
 # 编号和动作只由调用方传入。用户输入先按十进制编号校验，避免把表达式当数组下标。
 components_picker() {
-    local title=$1 action=$2 handler=$3 hint=$4 op i count total toggle submit
-    shift 4
+    local title=$1 handler=$2 hint=$3 op i count total toggle submit
+    shift 3
     local UI_FOCUS=''
     local -a picked=(0) UI_ITEMS=([0]=返回上一级) names=('' "$@")
     total=$#
@@ -36,7 +36,7 @@ components_picker() {
         done
         UI_ITEMS[toggle]='全选'
         if ((count==total)); then UI_ITEMS[toggle]='取消全选'; fi
-        UI_ITEMS[submit]="预览并确认$action（已选 $count/$total）"
+        UI_ITEMS[submit]="预览并确认卸载（已选 $count/$total）"
         ui_multi op "组件安装与卸载 > $title" "${hint:+  $hint}" "$toggle"
         case $op in
             0) return 0 ;;
@@ -57,11 +57,11 @@ light_remove_core() { uninstall_menu "$@" 0 0 0 0 0 0; }
 light_remove_apps() { stack_uninstall_apps "$1" 0 "$2" 0; }
 components_select_remove() {
     if light_installed; then
-        components_picker '卸载 > 轻量代理' '卸载' light_remove_core '保留网站、证书及其他服务。' \
+        components_picker '卸载 > 轻量代理' light_remove_core '保留网站、证书及其他服务。' \
             'Xray 服务和程序' 'Xray 配置' 'Geo 数据库' 'Xray 和 Geo 定时维护' '管理参数'
         return
     fi
-    components_picker '卸载 > 代理与站点' '卸载' uninstall_menu \
+    components_picker '卸载 > 代理与站点' uninstall_menu \
         '删除部署证书和私钥时保留 ACME 归档。' \
         'Xray 服务和程序' 'Xray 配置' 'Geo 数据库' 'Xray 和 Geo 定时维护' \
         '管理参数' '受管代理站点' '默认网页' 'Nginx 软件包' \
@@ -69,11 +69,11 @@ components_select_remove() {
 }
 components_select_remove_apps() {
     if light_installed; then
-        components_picker '卸载 > 附加组件及任务' '卸载' light_remove_apps '保留应用数据及备份。' \
+        components_picker '卸载 > 附加组件及任务' light_remove_apps '保留应用数据及备份。' \
             'AdGuard Home' '系统和 AGH 定时维护'
         return
     fi
-    components_picker '卸载 > 附加组件及任务' '卸载' stack_uninstall_apps \
+    components_picker '卸载 > 附加组件及任务' stack_uninstall_apps \
         '保留应用数据、证书及备份。' \
         'AdGuard Home' 'Bark 程序及服务' '系统、AGH 和 Bark 定时维护' '关闭定时通知（保留共用令牌）'
 }
@@ -359,7 +359,7 @@ install_plan() {
     fi
     install_read_components
     if stack_plan_exists; then has_jobs=1; fi
-    for i in {1..5}; do plan_want[i]=${available[i]}; done
+    plan_want=("${available[@]}")
     if [[ ${INITIAL_PLAN:-} == selected ]]; then
         # 程序已下载不代表配置、服务也已就绪。只复核上次明确新增的组件，不推断卸载项。
         local want_acme resume_agh
@@ -378,7 +378,7 @@ install_plan() {
     if [[ -n $retained_policy && $entrance == components ]]; then
         config_policy=$retained_policy
     elif ((!has_saved)); then
-        plan_want[1]=1 plan_want[2]=1 plan_want[3]=1 plan_want[4]=1 plan_want[5]=1
+        plan_want=(0 1 1 1 1 1)
         with_fw=1 with_tuning=1 with_jobs=$((1-has_jobs))
     fi
     if [[ $config_policy == 未选择 ]]; then
@@ -390,20 +390,19 @@ install_plan() {
         if [[ $config_policy != 自定义参数 ]]; then return 0; fi
     fi
     while :; do
+        planned=''
         for i in {1..5}; do
             mark=$(ui_mark "${plan_want[i]}"); have=未安装; disposition=跳过
             if ((plan_want[i])); then disposition=安装; fi
             if ((available[i])); then
                 have=已安装
                 if ((!plan_want[i])); then disposition=卸载
-                elif ((replace[i])); then disposition=覆盖重装
+                elif ((replace[i])); then disposition=覆盖重装; planned+="、${programs[i]}"
                 else disposition=保留; fi
             fi
             if ((i==5)) && [[ $ownership == external ]]; then have='非受管'; mark='[-]'; fi
             UI_ITEMS[i]="$mark $(ui_pad "${programs[i]}" 14)$have → $disposition"
         done
-        planned=''
-        for i in {1..5}; do if ((replace[i])); then planned+="、${programs[i]}"; fi; done
         status=''
         if ((with_fw)); then status+='、UFW'; fi
         if ((with_jobs)); then
@@ -433,12 +432,14 @@ install_plan() {
         esac
     done
 }
-# 此预览只读取线上状态。卸载和覆盖预检与实际执行共用检查逻辑。
+# 只读预览。用户确认后，复用所选动作、候选版本及运行状态。
 install_review() {
     local handover=''
     local i confirmation='' setup=0 change=0 any_remove=0 any_replace=0 any_add=0 include_site=0
     local defer=0 new_acme=0 remove_site=0 bark_proxy=0 STAGE='' QUIET_REALITY=1
     local -a add=(0) drop=(0) remove_args=()
+    local -A actions=()
+    local running=0 nginx_version='' agh_state='' agh_domain=''
     finished=0
     ui_page '安装与重装 > 变更预览'
     for i in {1..5}; do
@@ -502,7 +503,7 @@ install_review() {
                 STAGE=$(mktemp -d "$WORK/review.XXXXXXXX")
                 render_all
                 describe_changes "$setup" 0 "$include_site"
-                if jq -e '.xray=="restart"' "$STAGE/.plan.json" >/dev/null; then defer=1; fi
+                if [[ ${actions[@xray]} == restart ]]; then defer=1; fi
             else
                 ui_row 站点域名 "$DOMAIN"
                 ui_row 独立端口 "Vision $(ui_port "$P_VIS")  REALITY $(ui_port "$P_REAL")  TLS $(ui_port "$P_TLS")"
@@ -529,7 +530,7 @@ install_review() {
     fi
     if ((any_replace)); then
         if ((!setup && !change)); then ui_row '配置方式' "$config_policy"; fi
-        reinstall_flow --preview "${replace[@]:1}"
+        reinstall_preview
     fi
     if ((any_remove)); then
         if ((drop[1])); then remove_args+=(core cron); fi

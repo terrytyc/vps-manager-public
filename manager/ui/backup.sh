@@ -136,57 +136,60 @@ cb_ui_select() {
 }
 
 # 候选项只来自同一次清单。保留稳定 ID，后端在提交时再验证原件。
-cb_ui_inventory() {
-    local listing id stamp reason bytes parts note names number
-    local UI_LABEL_WIDTH=5
-    local -n out_ids=$1
-    out_ids=()
-    if (($#>1)); then local -n out_lines=$2; out_lines=(); fi
-    listing=$(cb_list 2>"$WORK/list-warnings" | python3 -I -c '
-import json, re, sys, unicodedata
-sys.tracebacklimit = 0
-kinds={"manual":"手动","edit":"修改前","install":"安装或卸载前","uninstall":"卸载前","update":"更新前","restore":"恢复前","scheduled":"定时"}
-for line in sys.stdin:
-    if not line.strip(): continue
-    p=json.loads(line)
-    key=p["id"]
-    if not re.fullmatch(r"[0-9]{8}-[0-9]{6}\.[a-zA-Z0-9]{8}",key):sys.exit(1)
-    when=f"{key[:4]}-{key[4:6]}-{key[6:8]} {key[9:11]}:{key[11:13]}:{key[13:15]}"
-    size=int(p["size"])
-    for unit in ("B","KiB","MiB","GiB","TiB"):
-        if size<1024 or unit=="TiB": break
-        size/=1024
-    note="".join(c for c in (p.get("note") or "")[:40] if not unicodedata.category(c).startswith("C"))
-    items=p["components"]
-    if not items or any(c not in ("xray","nginx","acme","agh","bark","system") for c in items):sys.exit(1)
-    count=f"{size:.1f}" if (not float(size).is_integer() and size<10) else f"{size:.0f}"
-    kind=kinds.get(p["kind"],"自动")+(" · 轻量" if p.get("mode")=="light" else "")
-    print(key,when,kind,f"{count} {unit}"," ".join(items),note,sep="\t")
-') || { cat "$WORK/list-warnings" >&2; die '备份清单读取失败，请检查备份目录和文件格式。'; }
+cb_ui_list() {
+    local listing id stamp reason bytes parts note names number=0 UI_LABEL_WIDTH=5
+    listing=$(cb_engine list menu 2>"$WORK/list-warnings") || { cat "$WORK/list-warnings" >&2; die '备份清单读取失败，请检查备份目录和文件格式。'; }
     if [[ -z $listing ]]; then
-        if [[ ${4:-} ]]; then ui_page "$4"; fi
+        if [[ $# == 1 ]]; then ui_page "$1"; fi
         cat "$WORK/list-warnings" >&2
-        printf '  暂无组件备份。\n'; return 0; fi
-    if (($#==1)); then printf '  北京时间，最新的排在最前。\n\n'; fi
+        printf '  暂无组件备份。\n'; return 0
+    fi
+    if ((!$#)); then printf '  北京时间，最新的排在最前。\n\n'; fi
     while IFS=$'\t' read -r id stamp reason bytes parts note; do
-        out_ids+=("$id")
+        number=$((number+1))
         names=$(cb_ui_names "$parts")
-        number=${#out_ids[@]}
-        if (($#>1)); then
-            if [[ -t 0 ]]; then number=$(((number-1)%$3+1)); fi
-            out_lines+=("$(ui_row "$number" "$stamp" "$reason  $bytes"; ui_row '' "$names" "$note")")
+        if (($#)); then
+            points+=("$id")
+            if [[ -t 0 && $number -gt $size ]]; then number=1; fi
+            records+=("$(ui_row "$number" "$stamp" "$reason  $bytes"; ui_row '' "$names" "$note")")
         else ui_row "$number" "$stamp" "$reason  $bytes"; ui_row '' "$names" "$note"; fi
     done <<<"$listing"
-    if (($#==1)); then cat "$WORK/list-warnings" >&2; fi
+    if ((!$#)); then cat "$WORK/list-warnings" >&2; fi
 }
-cb_ui_list() {
-    local -a points
-    cb_ui_inventory points
+
+# 单点和组合共用分页。候选 ID 和显示行一一对应，切页不重新扫描归档。
+cb_ui_point() {
+    local title=$1 hint=$2 i limit total=${#points[@]}
+    if [[ ! -t 0 ]]; then size=$total; fi
+    while :; do
+        ui_page "$title"
+        printf '  北京时间，%s。\n\n' "$hint"
+        limit=$((total-page<size ? total-page : size))
+        for ((i=0;i<limit;i++)); do
+            if [[ ${3:-} == mix ]]; then ui_options "$((i+1))" "${records[page+i]}"
+            else ui_nav_line "$((i+1))" "${records[page+i]}"; fi
+        done
+        if ((total>size)); then
+            ui_nav_line '' "  第 $((page/size+1))/$(((total+size-1)/size)) 页"
+            if ((page)); then ui_options P '上一页'; fi
+            if ((page+size<total)); then ui_options N '下一页'; fi
+        fi
+        ui_options 0 '返回上一级'
+        if [[ ${3:-} != mix && -s $WORK/list-warnings ]]; then ui_nav_line '' "$(<"$WORK/list-warnings")"; fi
+        ui_choice selection
+        case $selection in
+            0) return 0 ;;
+            n|N) if ((page+size<total)); then page=$((page+size)); UI_FOCUS=1; fi ;;
+            p|P) if ((page)); then page=$((page-size)); UI_FOCUS=1; fi ;;
+            *) if [[ $selection =~ ^[1-9][0-9]{0,6}$ && $selection -le $limit ]]; then return 0; fi
+               ui_feedback '编号无效，请重新选择。' ;;
+        esac
+    done
 }
 cb_ui_pick() {
     local UI_FOCUS='' CB_RESTORE_NOTES='' retry_op state
-    local action=$1 title id selection scope page=0 i limit total size=9 back_to_list rc
-    local -a points records retry_parts
+    local action=$1 title id selection scope page=0 size=9 back_to_list rc
+    local -a points=() records=() retry_parts
     case $action in
         restore) title='备份与恢复 > 恢复备份' ;;
         details) title='备份管理 > 查看内容' ;;
@@ -194,32 +197,11 @@ cb_ui_pick() {
         delete) title='备份管理 > 删除指定备份' ;;
         *) die '未知备份操作' ;;
     esac
-    cb_ui_inventory points records "$size" "$title"
-    total=${#points[@]}
-    if ((!total)); then ui_pause; return 0; fi
-    if [[ ! -t 0 ]]; then size=$total; fi
+    cb_ui_list "$title"
+    if (( ! ${#points[@]} )); then ui_pause; return 0; fi
     while :; do
-        ui_page "$title"
-        printf '  北京时间，最新的排在最前。\n\n'
-        limit=$((total-page<size ? total-page : size))
-        for ((i=0;i<limit;i++)); do ui_nav_line "$((i+1))" "${records[page+i]}"; done
-        if ((total>size)); then
-            ui_nav_line '' "  第 $((page/size+1))/$(((total+size-1)/size)) 页"
-            if ((page)); then ui_options P '上一页'; fi
-            if ((page+size<total)); then ui_options N '下一页'; fi
-        fi
-        ui_options 0 '返回上一级'
-        if [[ -s $WORK/list-warnings ]]; then ui_nav_line '' "$(<"$WORK/list-warnings")"; fi
-        ui_choice selection
-        case $selection in
-            0) return 0 ;;
-            n|N) if ((page+size<total)); then page=$((page+size)); UI_FOCUS=1; fi; continue ;;
-            p|P) if ((page)); then page=$((page-size)); UI_FOCUS=1; fi; continue ;;
-        esac
-        if [[ ! $selection =~ ^[1-9][0-9]{0,6}$ || $selection -gt $limit ]]; then
-            ui_feedback '编号无效，请重新选择。'
-            continue
-        fi
+        cb_ui_point "$title" 最新的排在最前
+        if [[ $selection == 0 ]]; then return 0; fi
         id=${points[page+selection-1]}
         if [[ $action != restore ]]; then break; fi
         state=none
@@ -322,47 +304,22 @@ cb_ui_mix_resume() {
 
 # 混合来源只从本次校验通过的清单选择。相同秒内的不同恢复点通过尾号区分。
 cb_ui_mix_source() {
-    local i=$1 label=$2 key=$3 page=0 limit size=9 j num id mark op text UI_FOCUS=''
-    local -a points=()
+    local i=$1 label=$2 key=$3 page=0 size=9 j id mark selection text UI_FOCUS=''
+    local -a points=() records=()
     read -r -a points <<<"${sources[i]}"
-    local total=${#points[@]}
-    if [[ ! -t 0 ]]; then size=$total; fi
     for j in "${!points[@]}"; do
-        if [[ ${points[j]} == "${chosen[i]}" ]]; then
-            page=$((j/size*size))
-            UI_FOCUS=$((j-page+1))
+        id=${points[j]} mark=' '
+        if [[ $id == "${chosen[i]}" ]]; then
+            mark='✓'
+            if [[ -t 0 ]]; then page=$((j/size*size)); UI_FOCUS=$((j-page+1)); fi
         fi
+        text=${legend[$key=$id]}
+        records+=("$mark ${text:0:19}"$'\n'"       ${id#*.}  ${text:21}")
     done
-    while :; do
-        ui_page "更换恢复点 > $label"
-        printf '  北京时间，✓ 为当前来源。\n\n'
-        limit=$((total-page<size ? total-page : size))
-        for ((j=0;j<limit;j++)); do
-            num=$((j+1)) id=${points[page+j]} mark=' '
-            if [[ $id == "${chosen[i]}" ]]; then mark='✓'; fi
-            text=${legend[$key=$id]}
-            ui_options "$num" "$mark ${text:0:19}"$'\n'"       ${id#*.}  ${text:21}"
-        done
-        if ((total>size)); then
-            ui_nav_line '' "  第 $((page/size+1))/$(((total+size-1)/size)) 页"
-            if ((page)); then ui_options P '上一页'; fi
-            if ((page+size<total)); then ui_options N '下一页'; fi
-        fi
-        ui_options 0 '返回上一级'
-        ui_choice op
-        case $op in
-            0) return 0 ;;
-            n|N) if ((page+size<total)); then page=$((page+size)); UI_FOCUS=1; fi ;;
-            p|P) if ((page)); then page=$((page-size)); UI_FOCUS=1; fi ;;
-            *)
-                if [[ $op =~ ^[1-9][0-9]{0,6}$ && $op -le $limit ]]; then
-                    chosen[i]=${points[page+op-1]}
-                    if [[ ${4:-} ]]; then printf -v "$4" '%s' 1; fi
-                    return 0
-                fi
-                ui_feedback '编号无效，请重新选择。' ;;
-        esac
-    done
+    cb_ui_point "更换恢复点 > $label" '✓ 为当前来源' mix
+    if [[ $selection == 0 ]]; then return 0; fi
+    chosen[i]=${points[page+selection-1]}
+    if [[ ${4:-} ]]; then printf -v "$4" '%s' 1; fi
 }
 
 # 从 8 进入时单独保存组件列表的焦点，退出后回到 8。

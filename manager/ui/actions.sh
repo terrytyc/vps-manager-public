@@ -72,6 +72,7 @@ service_action() {
     esac
 }
 preview_config() {
+    local -A actions=()
     local repair_rotation=0 repair_only=0 has_effect=0
     lock_manager read
     if xray_intentionally_absent; then die 'Xray 已卸载，请先在 1 → 1 补装。检查保留组件请选 1 → 4。'; fi

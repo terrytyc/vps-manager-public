@@ -14,9 +14,7 @@ light_target_check() {
     light_endpoint check "$SERVER_IP" "$DOMAIN"
 }
 light_agh_tool() {
-    python3 -IB - "$@" <<'PY'
-@@file tools/light_agh.py
-PY
+    vps_engine light_agh "$@"
 }
 light_agh_check() {
     light_agh_tool "${1:-$AGH_CONF}" check "${2:-}"

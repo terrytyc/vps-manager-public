@@ -159,7 +159,7 @@ ri_agh_version() {
     [[ $version =~ v([0-9]+\.[0-9]+\.[0-9]+)([[:space:]]|$) ]] || die '无法核实 AdGuard Home 稳定版版本，已取消'
     printf '%s\n' "${BASH_REMATCH[1]}"
 }
-ri_agh_revision() {
+ri_agh_state() {
     local status cert_users
     component_agh_managed || die '未找到受管的 AdGuard Home 程序、配置和服务，取消操作'
     agh_update_layout || return 1
@@ -167,27 +167,24 @@ ri_agh_revision() {
     if [[ $cert_users == @agh* ]]; then
         agh_cert_access_ready || die 'AdGuard Home 证书读取检查失败，取消替换'
     fi
-    ri_agh_version "$AGH_BIN" >/dev/null || return 1
     status=$(agh_update_state) || die 'AdGuard Home 运行状态异常，请先核对服务'
     if [[ $status == active ]]; then agh_runtime_check || die 'AdGuard Home 进程身份异常，取消操作'; fi
-    printf '%s ' "$status"
-    sha256sum -- "$AGH_BIN" "$AGH_CONF" "$AGH_UNIT" | sha256sum
+    printf '%s' "$status"
 }
 # 仅 root 可替换受管程序。手动更新、每日维护和保留配置重装共用一次原子发布。
 agh_publish_candidate() {
-    local candidate=$1 revision=$2
-    [[ $(ri_agh_revision) == "$revision" ]] || die 'AdGuard Home 程序、配置或服务已变化，取消替换'
+    local candidate=$1 state=$2
     xm_install "$candidate" "$AGH_BIN" 0755 || return 1
     cmp -s "$candidate" "$AGH_BIN" && agh_update_layout || die 'AdGuard Home 程序替换后校验失败'
-    if [[ $revision == active\ * ]]; then
+    if [[ $state == active ]]; then
         systemctl try-restart AdGuardHome && agh_runtime_check ||
             die 'AdGuard Home 程序已替换，重启或进程身份检查失败'
     elif [[ $(agh_update_state) != inactive ]]; then
         die 'AdGuard Home 停止状态已变化，请核对服务'
     fi
 }
-ri_bark_revision() {
-    local state revision
+ri_bark_state() {
+    local state
     bark_managed || die '未找到受管的 Bark 程序、服务和账号，取消重装'
     state=$(systemctl show -p ActiveState --value "$BARK_SERVICE") || return 1
     [[ $state == active || $state == inactive ]] || die 'Bark 服务状态异常，请先核对服务'
@@ -199,17 +196,7 @@ ri_bark_revision() {
         [[ -z $listeners ]] || die '本机 8111 端口已被其他程序使用，取消重装'
     fi
     bark_data_layout guard || die 'Bark 注册数据目录异常，取消重装'
-    revision=$(bark_revision) || die '无法核对 Bark 服务和程序，取消重装'
-    [[ -n $revision ]] || die '未读到 Bark 状态，取消重装'
-    printf '%s %s' "$state" "$revision"
-}
-# 外层 lock_edit 已核对版本，重装只确认仍持锁。
-ri_check_edit_lock() {
-    local fd=/proc/$BASHPID
-    if [[ ! $fd/fd/9 -ef /run/lock/xray-manager.lock ]] ||
-        ! grep -Eq '^lock:[[:space:]]+[0-9]+:[[:space:]]+FLOCK[[:space:]]+ADVISORY[[:space:]]+WRITE[[:space:]]' "$fd/fdinfo/9"; then
-        die '重装前必须持有管理操作锁'
-    fi
+    printf '%s' "$state"
 }
 # 用本次下载的程序验证预览中的候选文件。
 ri_check_combined() (
@@ -273,77 +260,61 @@ ri_clear_confirmed_update() {
         rm -f -- "$marker" || die 'Xray 已重启，待应用记录清理失败'
     fi
 }
-reinstall_flow() (
-    local preview=0 defer_xray=0
-    case ${1:-} in
-        --preview) preview=1 ;;
-        --locked) ;;
-        --locked-defer-xray) defer_xray=1 ;;
-        *) die '重装模式无效' ;;
-    esac
-    shift
-    [[ $# == 5 && $* =~ ^[01](\ [01]){4}$ ]] || die '重装选项无效'
-    local core=$1 web=$2 with_acme=$3 with_agh=$4 with_bark=$5
-    local nginx_version='' running=0 dir cmd apt_dir='' agh_rev='' bark_rev='' agh_domain=''
-    local -a deps=(sha256sum flock) reinstall_selected=()
-    if ((!preview)); then ri_check_edit_lock || return 1; fi
-    if ((!core && !web && !with_acme && !with_agh && !with_bark)); then return 0; fi
-    if ((core || web || with_acme)); then
-        if ((preview)); then begin_edit || return 1; fi
-        if ((core)); then require_v2; else require_v2 site; fi
-        deps+=(jq)
-    fi
-    if ((core)); then reinstall_selected+=(Xray); fi
-    if ((web)); then reinstall_selected+=(Nginx); fi
-    if ((with_acme)); then reinstall_selected+=(acme.sh); fi
-    if ((with_agh)); then reinstall_selected+=('AdGuard Home'); deps+=(realpath curl tar sort jq runuser); fi
-    if ((with_bark)); then reinstall_selected+=(Bark); deps+=(curl jq ss systemctl python3 getent runuser); fi
-    if ((preview)); then ui_row '已选组件' "${reinstall_selected[*]}"; fi
-    if (( core )); then deps+=(curl unzip sort ss); fi
-    if (( web )); then deps+=(apt-get apt-cache dpkg dpkg-query dpkg-deb ss realpath install); fi
-    if (( with_acme )); then deps+=(curl tar sh sort); fi
+# 在安装向导里只做一次环境检查，确认后使用同一组组件、候选版本与运行状态。
+reinstall_preview() {
+    local cmd i state
+    local -a deps=(sha256sum flock) selected=()
+    for i in {1..5}; do
+        if ((replace[i])); then selected+=("${programs[i]}"); fi
+    done
+    ui_row '已选组件' "${selected[*]}"
+    if ((replace[1])); then deps+=(curl unzip sort ss); fi
+    if ((replace[2])); then deps+=(apt-get apt-cache dpkg dpkg-query dpkg-deb ss realpath install); fi
+    if ((replace[3])); then deps+=(curl tar sh sort); fi
+    if ((replace[4])); then deps+=(realpath curl tar sort jq runuser); fi
+    if ((replace[5])); then deps+=(curl jq ss systemctl python3 getent runuser); fi
     for cmd in "${deps[@]}"; do need "$cmd" || return 1; done
-    if ((preview && (core || web || with_acme))); then
-        log "目标域名 $DOMAIN。先验证候选程序，按自动备份策略保留所选组件的配置与数据。"
+    if ((replace[1] || replace[2] || replace[3])); then
+        # 保留站点可以独立重装，读取站点参数时不能覆盖当前草稿。
+        (
+            if ((replace[1])); then require_v2; else require_v2 site; fi
+            log "目标域名 $DOMAIN。先验证候选程序，按自动备份策略保留所选组件的配置与数据。"
+        )
     fi
-    if (( core )); then
+    if ((replace[1])); then
         if systemctl is-active --quiet xray; then
             running=1
-            if ((preview)); then log "Xray 最新稳定版，即使同版本也覆盖。仅在程序或配置变更、有更新待应用时重启，已有连接会断开。"; fi
-        elif ((preview)) && [[ -n ${STAGE:-} ]] && jq -e '.xray=="start"' "$STAGE/.plan.json" >/dev/null; then
+            log "Xray 最新稳定版，即使同版本也覆盖。仅在程序或配置变更、有更新待应用时重启，已有连接会断开。"
+        elif [[ ${actions[@xray]:-} == start ]]; then
             log "Xray 最新稳定版，即使同版本也覆盖。当前未运行，配置提交时按计划启动。"
-        elif ((preview)); then
-            log "Xray 最新稳定版，即使同版本也覆盖。当前服务未运行，将保持停用。"
-        fi
+        else log "Xray 最新稳定版，即使同版本也覆盖。当前服务未运行，将保持停用。"; fi
     fi
-    if (( web )); then
+    if ((replace[2])); then
         systemctl is-active --quiet nginx || die "Nginx 已停用。Debian 安装包可能自动启动服务，请改选其他单项或先手动启动 Nginx"
         nginx_version=$(ri_nginx_candidate) || return 1
-        if ((preview)); then
-            log "APT 将重装 nginx $nginx_version，保留配置。可能连带更新 nginx-common 和重启 Nginx，影响网站及关联服务。"
-        fi
+        log "APT 将重装 nginx $nginx_version，保留配置。可能连带更新 nginx-common 和重启 Nginx，影响网站及关联服务。"
     fi
-    if ((with_acme && preview)); then
+    if ((replace[3])); then
         log "acme.sh 3.1.8 覆盖主程序，补齐缺失插件。保留账户、证书、hook 与现有计划，不重启服务。"
     fi
-    if ((with_agh)); then
-        agh_rev=$(ri_agh_revision) || return 1
-        if [[ $agh_rev == active\ * ]]; then agh_domain=$(agh_admin_data domain) || return 1; fi
-        if ((preview)); then
-            if [[ $agh_rev == active* ]]; then
-                log 'AdGuard Home 使用官方稳定版覆盖并重启，拒绝降级，DNS 解析会短暂中断。'
-            else log 'AdGuard Home 使用官方稳定版覆盖，拒绝降级，保持服务停用。'; fi
-        fi
+    if ((replace[4])); then
+        agh_state=$(ri_agh_state) || return 1
+        if [[ $agh_state == active ]]; then
+            agh_domain=$(agh_admin_data domain) || return 1
+            log 'AdGuard Home 使用官方稳定版覆盖并重启，拒绝降级，DNS 解析会短暂中断。'
+        else log 'AdGuard Home 使用官方稳定版覆盖，拒绝降级，保持服务停用。'; fi
     fi
-    if ((with_bark)); then
-        bark_rev=$(ri_bark_revision) || return 1
-        if ((preview)); then
-            if [[ $bark_rev == active* ]]; then
-                log '使用最新稳定版覆盖 Bark 程序并重启服务，保留注册数据，推送会短暂中断。'
-            else log '使用最新稳定版覆盖 Bark 程序，保留注册数据和停用状态。'; fi
-        fi
+    if ((replace[5])); then
+        state=$(ri_bark_state) || return 1
+        if [[ $state == active ]]; then
+            log '使用最新稳定版覆盖 Bark 程序并重启服务，保留注册数据，推送会短暂中断。'
+        else log '使用最新稳定版覆盖 Bark 程序，保留注册数据和停用状态。'; fi
     fi
-    if ((preview)); then return 0; fi
+}
+# 安装事务已持锁并统一备份。先验证所有下载项，再按依赖顺序替换。
+reinstall_apply() (
+    local core=${replace[1]} web=${replace[2]} with_acme=${replace[3]} with_agh=${replace[4]} with_bark=${replace[5]}
+    local dir apt_dir='' defer_xray=$RI_TRACK_CONFIG
     dir=$(mktemp -d "$WORK/reinstall.XXXXXXXX")
     trap '
         if [[ $apt_dir =~ ^/var/tmp/xray-reinstall-apt\.[a-zA-Z0-9]{8}$ && -d $apt_dir && -O $apt_dir &&
@@ -364,7 +335,6 @@ reinstall_flow() (
     if (( with_acme )); then ri_acme_prepare "$dir"; fi
     if ((with_agh)); then
         # 复用安装包下载与 SHA-256 校验，仅把候选程序写入私有临时目录。
-        [[ $(ri_agh_revision) == "$agh_rev" ]] || die 'AdGuard Home 已变化，请重新确认'
         (AGH_BIN=$dir/AdGuardHome WORK=$dir agh_fetch) || return 1
         local installed_agh candidate_agh
         installed_agh=$(ri_agh_version "$AGH_BIN") || return 1
@@ -373,26 +343,8 @@ reinstall_flow() (
             die 'AdGuard Home 官方候选版本低于本机版本，拒绝降级'
         run_checked 'AdGuard Home 候选配置校验' agh_check_as_user "$dir/AdGuardHome" "$AGH_CONF" || return 1
     fi
-    if ((with_bark)); then
-        [[ $(ri_bark_revision) == "$bark_rev" ]] || die 'Bark 已变化，请重新确认'
-        bark_fetch "$dir/bark-server" || die '下载或校验 Bark 失败，未覆盖原程序'
-    fi
-    if (( core )); then
-        if systemctl is-active --quiet xray; then
-            (( running )) || die "Xray 状态发生变化，请重新确认计划"
-        else
-            (( ! running )) || die "Xray 已停止，请重新确认计划"
-        fi
-    fi
+    if ((with_bark)); then bark_fetch "$dir/bark-server" || die '下载或校验 Bark 失败，未覆盖原程序'; fi
     if [[ -n ${STAGE:-} ]]; then ri_check_combined "$dir"; fi
-    local -a cb_parts=()
-    if ((core)); then cb_parts+=(xray); fi
-    if ((web)); then cb_parts+=(nginx); fi
-    if ((with_acme)); then cb_parts+=(acme); fi
-    if ((with_agh)); then cb_parts+=(agh); fi
-    if ((with_bark)); then cb_parts+=(bark); fi
-    cb_before install "${cb_parts[@]}" || die '覆盖前备份失败，未替换程序'
-    local CB_SKIP=1
     if (( web )); then ri_nginx_install "$apt_dir" "$nginx_version"; fi
     if (( core )); then
         ri_publish_core "$dir"
@@ -408,12 +360,11 @@ reinstall_flow() (
     fi
     if (( with_acme )); then ri_acme_install "$dir"; fi
     if ((with_agh)); then
-        agh_publish_candidate "$dir/AdGuardHome" "$agh_rev" || return 1
-        if [[ $agh_rev == active\ * ]]; then DOMAIN=$agh_domain agh_wait || return 1; fi
+        agh_publish_candidate "$dir/AdGuardHome" "$agh_state" || return 1
+        if [[ $agh_state == active ]]; then DOMAIN=$agh_domain agh_wait || return 1; fi
         log 'AdGuard Home 程序覆盖完成'
     fi
     if ((with_bark)); then
-        [[ $(ri_bark_revision) == "$bark_rev" ]] || die 'Bark 在准备期间发生变化，停止后续重装'
         bark_reinstall "$dir/bark-server"
     fi
     if (( core || web )) && systemctl is-active --quiet xray && systemctl is-active --quiet nginx; then

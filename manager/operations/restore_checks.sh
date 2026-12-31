@@ -180,7 +180,7 @@ cb_tcp_unset_apply() {
     done <"$1"
 }
 cb_svc_system() (
-    local cb_host=$1 target=$2 f k sep value old backup=$2$STATE_DIR/tcp.original
+    local cb_host=$1 target=$2 f k sep value old changed backup=$2$STATE_DIR/tcp.original
     local -A seen=()
     local -a triples=()
     ( STATE_DIR=$target$STATE_DIR; daily_load ) || exit 1
@@ -192,6 +192,8 @@ cb_svc_system() (
     fi
     for f in /etc/sysctl.d/99-xray.conf /etc/sysctl.d/99-zz-xray-buffer.conf; do
         [[ -f $target$f ]] || continue
+        changed=0
+        cmp -s "$target$f" "$cb_host$f" || changed=1
         while read -r k sep value || [[ -n $k ]]; do
             [[ -n $k && $k != '#'* ]] || continue
             [[ $sep == '=' && $k =~ ^[a-zA-Z0-9._-]+$ && -z ${seen[$k]:-} ]] || die '调优文件存在重复或无效设置。'
@@ -211,16 +213,13 @@ cb_svc_system() (
                     [[ $f == *-buffer.conf && $value == "$(tuning_tcp_triple "$value")" && -n $value ]] || exit 1 ;;
                 *) die '恢复点包含未受管的内核参数。' ;;
             esac
-            if [[ " ${cb_network:-} " == *" $k "* ]]; then continue; fi
-            if ! cmp -s "$target$f" "$cb_host$f"; then
-                old=$(tuning_read "$k") || exit 1
-                [[ -n $old ]] || exit 1
-                if [[ $old == "$value" ]]; then continue; fi
-                if [[ $old == cake ]] || { [[ $k == fs.* ]] && ((old > value)); }; then
-                    die "现有 $k 应保留，请先检查系统配置差异。"
-                fi
-                printf '%s %s\n' "$k" "$value"
+            if (( !changed )) || [[ " ${cb_network:-} " == *" $k "* ]]; then continue; fi
+            old=$(tuning_read "$k") && [[ -n $old ]] || exit 1
+            if [[ $old == "$value" ]]; then continue; fi
+            if [[ $old == cake ]] || { [[ $k == fs.* ]] && ((old > value)); }; then
+                die "现有 $k 应保留，请先检查系统配置差异。"
             fi
+            printf '%s %s\n' "$k" "$value"
         done <"$target$f"
     done
     # 即使持久化由镜像提供或文件没有变化，也要校验内核运行值。

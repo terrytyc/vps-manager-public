@@ -62,25 +62,15 @@ components_all_preflight() {
         die '受管配置不完整，无法确认 Xray 已正常卸载，请核对程序、服务和日志规则'
     fi
 }
-# 全部卸载容许应用未安装。分项移除必须先核对所选应用，不能误删同名服务或程序。
+# 整机卸载只选实际存在的应用，分项卸载按用户选择。删除时仍由组件核对受管路径。
 components_apps_preflight() {
-    local check_agh=$rm_agh
-    if ((all)) && { [[ -e $agh_program || -L $agh_program ]] ||
-       systemctl cat AdGuardHome >/dev/null 2>&1 || systemctl is-active --quiet AdGuardHome; }; then
-        check_agh=1
+    if ((all)); then
+        if [[ -e $agh_program || -L $agh_program ]] || systemctl cat AdGuardHome >/dev/null 2>&1 ||
+           systemctl is-active --quiet AdGuardHome; then rm_agh=1; fi
+        if ((!light)) && bark_exists; then rm_bark=1; fi
     fi
-    if ((check_agh)); then
-        component_agh_managed || die '无法确认 AdGuard Home 服务和程序归属，取消卸载'
-        all_agh=1
-    fi
-    (( !${light:-0} && (all || rm_bark) )) || return 0
-    if bark_exists; then
-        bark_managed || die '无法确认 Bark 服务和程序归属，取消卸载'
-        all_bark=$(bark_revision) || die '无法核对 Bark 服务和程序，取消卸载'
-        [[ -n $all_bark ]] || die '未读到 Bark 状态，取消卸载'
-    elif ((rm_bark)); then
-        die '未找到所选 Bark 服务，取消卸载'
-    fi
+    if ((rm_agh)); then component_agh_managed || die '无法确认 AdGuard Home 服务和程序归属，取消卸载'; fi
+    if ((rm_bark)); then bark_managed || die '无法确认 Bark 服务和程序归属，取消卸载'; fi
 }
 # 卸载前核对完整模板和实际加载的单元，避免停掉同名的自定义服务。
 xray_guard_remove() {
@@ -111,8 +101,10 @@ uninstall_menu() (
 )
 uninstall_components() {
     local phase=menu rm_agh=0 rm_bark=0 agh_program=${AGH_BIN:-${AGH_CONF%/*}/AdGuardHome}
-    local -A removal_flags=()
-    local token light=0 switching=0
+    local light=0 switching=0 key
+    local -a keys=(core conf geo cron state site web nginx acme cert bark)
+    local -A remove=()
+    for key in "${keys[@]}"; do remove[$key]=0; done
     if light_installed; then light=1; fi
     # 仅允许完整模式切换流程移除站点而保留 Xray。调用方负责切换前快照和新入口发布。
     if [[ ${1:-} == --switch-preview || ${1:-} == --switch-locked ]]; then
@@ -123,40 +115,27 @@ uninstall_components() {
         if [[ -e $BARK_SITE || -L $BARK_SITE ]]; then set -- "$@" bark; fi
         if bark_exists; then set -- "$@" backend; fi
     fi
-    if [[ ${1:-} == --preview || ${1:-} == --locked ]]; then
-        phase=$1
-        shift
-        (($#)) || die '未指定卸载组件'
-        for token in "$@"; do
-            case $token in
-                core|cron|site|nginx|acme|agh|backend|bark) ;;
-                *) die '卸载组件列表无效' ;;
-            esac
-            [[ -z ${removal_flags[$token]+set} ]] || die '卸载组件重复'
-            removal_flags[$token]=1
-        done
-        rm_agh=${removal_flags[agh]:-0}
-        rm_bark=${removal_flags[backend]:-0}
-        if [[ $phase == --locked ]]; then
-            # 只核实调用方已持有的锁，不获取或释放它。
-            local lock_path=/run/lock/xray-manager.lock
-            if [[ ! -f $lock_path || -L $lock_path || ! /proc/$BASHPID/fd/9 -ef $lock_path ]] ||
-                ! grep -Eq '^lock:[[:space:]]+[0-9]+:[[:space:]]+FLOCK[[:space:]]+ADVISORY[[:space:]]+WRITE[[:space:]]' "/proc/$BASHPID/fdinfo/9"; then
-                die '未持有管理锁，取消卸载'
-            fi
-        fi
-    fi
-    local key confirm='' f other=$WORK/other-sites adh=0 stock='' candidate='' bark=keep change_site=0
+    local f other=$WORK/other-sites adh=0 stock='' candidate='' bark=keep change_site=0
     local state=$CERT_DIR/.acme home=${ACME%/*} name target cert_name=''
-    local all=0 all_agh=0 all_bark='' phrase=REMOVE
-    local -a keys=(core conf geo cron state site web nginx acme cert bark) configs=() records=() disable_jobs=()
+    local all=0 confirm='' phrase=REMOVE
+    local -a configs=() records=() disable_jobs=()
     local -A label=([core]='Xray 服务和二进制' [conf]='Xray 配置目录' [geo]='Geo 数据库'
         [cron]='Xray 和 Geo 定时维护' [state]='管理设置 settings.json' [site]='受管 Nginx 站点'
         [web]='脚本生成的网页' [nginx]='Nginx 软件包' [acme]='acme.sh 程序及本安装续期任务'
         [cert]='部署的证书、私钥与受管暂存，并停用相应续期记录' [bark]='受管 Bark 反代站点（保留后端）')
-    local -A remove=()
     local -a choices=()
-    if [[ $# == 1 && $1 == all ]]; then
+    if [[ ${1:-} == --preview || ${1:-} == --locked ]]; then
+        phase=$1
+        shift
+        for key in "$@"; do
+            case $key in
+                agh) rm_agh=1 ;;
+                backend) rm_bark=1 ;;
+                core|cron|site|nginx|acme|bark) remove[$key]=1 ;;
+                *) die '卸载组件列表无效' ;;
+            esac
+        done
+    elif [[ $# == 1 && $1 == all ]]; then
         all=1
         phrase=REMOVE-ALL
         if ((light)); then
@@ -172,39 +151,27 @@ uninstall_components() {
         ui_row '防火墙' '仅同步受管端口，保留 SSH 和自定义规则'
         ui_row '组件备份' '按自动备份策略执行，备份不含程序本体。'
         log '发现其他站点、非受管组件或备份失败时停止。执行中途失败需手动核对。'
-    elif [[ $phase == menu ]]; then
-        [[ $# == "${#keys[@]}" && $* =~ ^[01](\ [01]){10}$ ]] || die '卸载组件列表无效'
-    fi
-    if [[ $phase == menu ]]; then begin_edit; fi
-    if ((rm_agh)); then choices+=('AdGuard Home 程序、服务及自动更新'); fi
-    if ((rm_bark)); then
-        choices+=('Bark 后端程序、服务及自动更新')
-        label[bark]='受管 Bark 反代站点'
-    fi
-    for key in "${keys[@]}"; do
-        remove[$key]=0
-        if ((all)); then
-            if ((light)); then
-                case $key in core|conf|geo|cron|state) remove[$key]=1 ;; esac
-            elif [[ $key != cert ]]; then remove[$key]=1; fi
-        else
-            if [[ $phase == menu ]]; then
-                remove[$key]=$1
-                shift
-            else
-                remove[$key]=${removal_flags[$key]:-0}
-            fi
-            if [[ ${remove[$key]} == 1 ]]; then choices+=("${label[$key]}"); fi
+        for key in core conf geo cron state; do remove[$key]=1; done
+        if ((!light)); then
+            for key in site web nginx acme bark; do remove[$key]=1; done
         fi
-    done
+    else
+        [[ $# == "${#keys[@]}" && $* =~ ^[01](\ [01]){10}$ ]] || die '卸载组件列表无效'
+        for key in "${keys[@]}"; do remove[$key]=$1; shift; done
+    fi
     if ((light && (rm_bark || remove[site] || remove[web] || remove[nginx] || remove[acme] || remove[cert] || remove[bark]))); then
         die '轻量模式不管理网站、证书或 Bark，未卸载组件。'
     fi
-    if ((!all && !${#choices[@]})); then
-        if [[ $phase == menu ]]; then log '未选择组件'; fi
-        return 0
-    fi
     if ((!all)) && [[ $phase != --locked ]]; then
+        if ((rm_agh)); then choices+=('AdGuard Home 程序、服务及自动更新'); fi
+        if ((rm_bark)); then
+            choices+=('Bark 后端程序、服务及自动更新')
+            label[bark]='受管 Bark 反代站点'
+        fi
+        for key in "${keys[@]}"; do
+            if ((remove[$key])); then choices+=("${label[$key]}"); fi
+        done
+        if ((!${#choices[@]})); then log '未选择组件'; return 0; fi
         ui_row '将移除' "${choices[0]}"
         for key in "${choices[@]:1}"; do ui_row '' "$key"; done
         if [[ $phase == --preview ]]; then
@@ -222,12 +189,11 @@ uninstall_components() {
         fi
     fi
     if [[ $phase == menu ]]; then
+        begin_edit
         ask confirm "输入 $phrase 确认执行，回车取消"
         [[ $confirm == "$phrase" ]] || { ui_feedback '已取消，未卸载组件。'; return 0; }
         ui_report
         lock_edit
-        if light_installed; then ((light)) || die '部署模式已变化，请重新选择'
-        else ((!light)) || die '部署模式已变化，请重新选择'; fi
     fi
     if ((switching)); then
         [[ -f $STATE_DIR/settings.json && ! -L $STATE_DIR/settings.json && -f $SITE && ! -L $SITE &&
@@ -304,7 +270,7 @@ uninstall_components() {
                 /^# configuration file / {skip=($4==site || $4==stock || (drop && $4==bark))} !skip' \
                 "$WORK/nginx.dump" > "$other"
         fi
-        if ((!all_agh)) && { [[ -x $agh_program ]] || systemctl is-active --quiet AdGuardHome; }; then
+        if ((!rm_agh)) && { [[ -x $agh_program ]] || systemctl is-active --quiet AdGuardHome; }; then
             if ((switching)); then
                 if [[ $phase != --preview ]]; then light_agh_check "$AGH_CONF" || die '请先将 AdGuard Home 转为本机 DNS。'; fi
             elif [[ ! -r $AGH_CONF ]] || grep -Fq "$CERT_DIR/" "$AGH_CONF"; then adh=1; fi
@@ -362,7 +328,7 @@ uninstall_components() {
         [[ -f $SITE && ! -L $SITE ]] || die "站点路径异常"
         if xray_intentionally_absent && [[ ! -e $STATE_DIR/settings.json && ! -L $STATE_DIR/settings.json ]]; then
             retained_site_parameters || die '无法确认保留站点的域名或路径，拒绝移除'
-        else load_config; fi
+        elif ((!switching)); then load_config; fi
         render_site > "$WORK/managed.conf"
         sed -n '1,/^}/p' "$WORK/managed.conf" | sed 's@return 301 [^;]*;@return 404;@' > "$WORK/http-only.conf"
         cmp -s "$SITE" "$WORK/managed.conf" || cmp -s "$SITE" "$WORK/http-only.conf" ||
@@ -395,28 +361,24 @@ uninstall_components() {
         fi
     fi
     if [[ $phase == --preview ]]; then return 0; fi
-    local -a cb_parts=(system)
-    if ((remove[core] || remove[conf] || remove[state] || remove[geo])); then cb_parts+=(xray); fi
-    if ((remove[site] || remove[nginx] || remove[bark] || remove[web] || change_site)); then cb_parts+=(nginx); fi
-    if ((remove[acme] || remove[cert])); then cb_parts+=(acme); fi
-    if ((all_agh)); then cb_parts+=(agh); fi
-    if [[ -n $all_bark ]]; then cb_parts+=(bark); fi
-    if ((all_agh)); then component_agh_managed || die 'AdGuard Home 已变化，取消卸载'; fi
-    if [[ -n $all_bark ]]; then
-        bark_managed || die 'Bark 服务已不受管理，取消卸载'
-        [[ $(bark_revision) == "$all_bark" ]] || die 'Bark 服务或程序已变化，取消卸载'
+    # 组合变更由外层统一备份。只有独立卸载需要在这里创建恢复点。
+    if [[ $phase == menu ]]; then
+        local -a cb_parts=(system)
+        if ((remove[core] || remove[conf] || remove[state] || remove[geo])); then cb_parts+=(xray); fi
+        if ((remove[site] || remove[nginx] || remove[bark] || remove[web])); then cb_parts+=(nginx); fi
+        if ((remove[acme] || remove[cert])); then cb_parts+=(acme); fi
+        if ((rm_agh)); then cb_parts+=(agh); fi
+        if ((rm_bark)); then cb_parts+=(bark); fi
+        cb_before install "${cb_parts[@]}" || die '卸载前备份失败，未移除服务'
     fi
-    cb_before install "${cb_parts[@]}" || die '卸载前备份失败，未移除服务'
-    if ((remove[core])); then xray_guard_remove
-    elif ((all)); then removed_core_confirmed || die 'Xray 卸载状态已变化，取消卸载'; fi
     local CB_SKIP=1
     if (( remove[acme] )); then uninstall_acme; fi
     if ((${#disable_jobs[@]})); then
         daily_disable "${disable_jobs[@]}" || die '无法关闭对应的维护项目，取消服务卸载'
     fi
-    if ((all_agh)); then agh_remove; fi
+    if ((rm_agh)); then agh_remove; fi
     if ((all)); then guard_uninstall; fi
-    if [[ -n $all_bark ]]; then bark_uninstall; fi
+    if ((rm_bark)); then bark_uninstall; fi
     if ((all)); then stack_flags; fi
     if (( remove[core] )); then
         if [[ -f $UNIT ]]; then systemctl disable --now xray; fi

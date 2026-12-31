@@ -25,11 +25,8 @@ menu() {
         compact=''
         if ((UI_ROWS<=29)); then compact=compact; fi
         system_brief "$compact"
-        if ((use_cache)) && [[ $op != resize ]]; then overview_prepare "$op"; fi
-        if ((!use_cache)); then
-            OVERVIEW[mode]=full
-            if light_installed; then OVERVIEW[mode]=light; fi
-        fi
+        if ((!use_cache)); then overview_collect
+        elif [[ $op != resize ]]; then overview_prepare "$op"; fi
         mapfile -t below < <(
             local title=主菜单 hint=$OVERVIEW_HINT
             # 矮屏或多处折行时，组件区可能已经滚走。提示紧贴菜单选项。
@@ -37,8 +34,7 @@ menu() {
                 title+="  $hint"
                 hint=''
             fi
-            if ((use_cache)); then overview_render "$compact" "$hint"
-            else ui_overview "$compact"; fi
+            overview_render "$compact" "$hint"
             if ((UI_ROWS>=27)); then ui_title "$title"
             else ui_title "$title" "$compact"; fi
         )

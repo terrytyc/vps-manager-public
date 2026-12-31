@@ -85,14 +85,6 @@ bark_guard_install() {
     overrides=$(systemctl show -p DropInPaths --value "$BARK_SERVICE" 2>/dev/null) || return 1
     [[ -z $fragment && -z $overrides && ! -e $BARK_UNIT.d && ! -L $BARK_UNIT.d ]] && ! bark_running
 }
-bark_revision() {
-    bark_managed || return 1
-    {
-        sha256sum "$BARK_BIN" "$BARK_UNIT" || return 1
-        stat -c '%d:%i:%u:%g:%a' "$BARK_DATA" || return 1
-        systemctl show -p MainPID -p ActiveState -p UnitFileState "$BARK_SERVICE"
-    } | sha256sum | cut -d' ' -f1
-}
 # 仅 create 可校正目录和 bark.db 权限，不跟随软链接或挂载。
 bark_data_layout() {
     local mode=$1
@@ -295,9 +287,6 @@ bark_apply() (
     elif [[ -n $src ]]; then
         die '已有 Bark 服务，更新或覆盖请选对应操作'
     fi
-    bark_guard_install || die 'Bark 安装状态已变化'
-    if ((present)); then bark_managed || die 'Bark 已被替换'
-    elif bark_exists; then die '检测到新安装的 Bark'; fi
     if [[ $mode == update ]]; then
         cb_before update bark || die 'Bark 更新前备份失败，未覆盖程序'
     elif [[ $mode == repair ]]; then

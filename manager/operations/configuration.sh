@@ -82,14 +82,12 @@ describe_changes() {
             fi
         done >&2
     else log '将首次写入 V2 参数。'; fi
-    local -A actions=()
-    build_plan preview "$mode" actions || die '生成变更计划失败'
+    build_plan actions || die '生成变更计划失败'
     local retry_steps=''
     if config_apply_pending; then
         config_apply_merge actions
-        retry_steps=$(config_apply_summary) || die '配置待应用记录异常'
+        retry_steps=${actions[@pending]}
         ui_row '上次未完成' "$retry_steps" >&2
-        cp -- "$STATE_DIR/config.pending-apply" "$STAGE/.pending-before" || die '无法保存待应用步骤预览'
     fi
     xaction=$(service_caption "${actions[@xray]}")
     naction=$(service_caption "${actions[@nginx]}")
@@ -151,6 +149,7 @@ describe_changes() {
     if ((cert)); then log '如证书变化，立即更新引用该证书的服务，Xray 使用独立 TLS 时可能重启。'; fi
 }
 apply_changes() {
+    local -A actions=()
     local mode=$1 cert=$2 has_effect=0 QUIET_REALITY=0
     local repair_rotation=0 repair_only=0
     if is_light; then cert=0; fi
@@ -176,7 +175,6 @@ apply_changes() {
     ui_report
     lock_edit
     if ((repair_only)); then
-        config_apply_check_preview
         if ((repair_rotation)); then job_rotation || return 1; fi
         enable_proxy_services
         return 0

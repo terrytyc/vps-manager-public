@@ -1,5 +1,4 @@
 """Small, disposable main-menu snapshot. Never used for management decisions."""
-from contextlib import contextmanager
 import fcntl
 import json
 import os
@@ -91,60 +90,22 @@ def save(data):
             os.unlink(f.name)
 
 
-@contextmanager
-def snapshot_lock(directory, state_dir, action, policy):
-    # An inherited FD 9 can be unlocked, shared or exclusive. Never convert it.
-    lock = '/run/lock/xray-manager.lock'
-    fd = None
-    if action != 'invalidate' and state_dir == '/etc/xray/manager' and os.path.exists(lock):
-        fd = os.open(lock, os.O_RDONLY | os.O_NOFOLLOW)
-    deadline = time.monotonic() + (2 if policy == 'finish' else 1)
-    held = False
-    try:
-        while True:
-            try:
-                if action != 'begin':
-                    fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    held = True
-                if fd is not None:
-                    fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
-                break
-            except BlockingIOError:
-                manager_busy = held or action == 'begin'
-                if held:
-                    fcntl.flock(directory, fcntl.LOCK_UN)
-                    held = False
-                # Only action completion waits for another management task.
-                if policy == 'urgent' or (manager_busy and policy != 'finish') or time.monotonic() >= deadline:
-                    yield False
-                    return
-                time.sleep(0.04)
-        yield True
-    finally:
-        if held:
-            fcntl.flock(directory, fcntl.LOCK_UN)
-        if fd is not None:
-            os.close(fd)
-
-
-def mark_missed_refresh(directory, boot, generation):
-    # A prolonged management job can outlive a patrol. Mark only older
-    # snapshots for another probe, without waiting on a busy writer.
-    try:
-        fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        return
-    try:
-        if not os.path.lexists('uninstalled.json'):
-            old = previous(boot)
-            if generation > old.get('generation', 0):
-                save(dict(old, schema=1, boot=boot, generation=generation, dirty=True))
-    finally:
-        fcntl.flock(directory, fcntl.LOCK_UN)
+def lock(fd, mode, seconds):
+    # 每次调度都是独立的短进程，退出即释放自己打开的描述符。
+    deadline = time.monotonic() + seconds
+    while True:
+        try:
+            fcntl.flock(fd, mode | fcntl.LOCK_NB)
+            return True
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(0.04)
 
 
 def main():
     action, path, started, state_dir, policy = sys.argv[1:]
+    check(action in ('begin', 'load', 'store', 'invalidate'))
     directory = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     st = os.fstat(directory)
     check(st.st_uid == os.geteuid() and stat.S_IMODE(st.st_mode) == 0o700)
@@ -158,9 +119,8 @@ def main():
         print(data['updated'], int(bool(stale)), data['generation'])
         for key in data['values']:
             print(key, data['values'][key], sep='=')
-        print('end')
         return
-    check(action in ('begin', 'store', 'invalidate'))
+    # 先核对管理锁，再短暂串行发布；不持锁等待整轮采集，也不操作继承的 FD 9。
     generation = time.monotonic_ns()
     if action == 'store':
         with os.fdopen(3, 'rb') as f:
@@ -171,22 +131,29 @@ def main():
         generation = int(started)
         check(0 < generation <= time.monotonic_ns())
 
-    # Only serialize the short read/compare/replace section, never the probes.
-    with snapshot_lock(directory, state_dir, action, policy) as acquired:
-        if not acquired:
-            if policy == 'finish':
-                mark_missed_refresh(directory, boot, generation)
+    busy = False
+    manager = '/run/lock/xray-manager.lock'
+    if action != 'invalidate' and state_dir == '/etc/xray/manager' and os.path.exists(manager):
+        fd = os.open(manager, os.O_RDONLY | os.O_NOFOLLOW)
+        busy = not lock(fd, fcntl.LOCK_SH, 2 if policy == 'finish' else 0)
+        if busy and policy != 'finish':
             sys.exit(75)
-        check(not os.path.lexists('uninstalled.json'))
-        if action == 'begin':
-            print(time.monotonic_ns())
-            return
-        old = previous(boot)
-        if action == 'invalidate':
-            save(dict(old, schema=1, boot=boot, generation=time.monotonic_ns(), dirty=True))
-            return
-        if generation <= old.get('generation', 0):
-            sys.exit(76)  # Superseded by a later change or a newer sample.
+    if action == 'begin' and not busy:
+        print(time.monotonic_ns())
+        return
+
+    # 写入、回调、巡检超时共用一次比较。较迟开始的有效采集始终优先。
+    if not lock(directory, fcntl.LOCK_EX, 0 if busy or policy == 'urgent' else 1):
+        sys.exit(75)
+    check(not os.path.lexists('uninstalled.json'))
+    old = previous(boot)
+    if generation <= old.get('generation', 0):
+        sys.exit(75 if busy else 76)
+    if busy or action == 'invalidate':
+        save(dict(old, schema=1, boot=boot, generation=generation, dirty=True))
+        if busy:
+            sys.exit(75)
+    else:
         save(dict(schema=1, updated=int(time.time()), boot=boot, generation=generation, values=values))
 
 

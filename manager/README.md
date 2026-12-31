@@ -124,6 +124,8 @@
 
 更新前会核对 SHA-256 和脚本语法。无需更新时不会备份或替换。确认后先将旧脚本备份到 `/root/bak/`，再原子替换 `/root/config_xray.sh`。已启用的安全防护会同步并检查。更新保留初装文件、已有配置及部署模式，以后新建配置时使用公开版默认值。完成后请重新打开脚本。
 
+恢复只使用当前备份格式。升级前请先完成正在进行的恢复。备份格式变化后，在 **6 → 1** 创建新恢复点，使用 `--verify-backup 编号` 校验并核对组件范围，再清理旧副本。
+
 旧版尚无更新入口时，确认没有安装或维护任务正在运行，备份旧脚本及配置后手工更新。
 
 1. 在空目录中下载同一版本的 [脚本](https://github.com/terrytyc/vps-manager-public/releases/latest/download/config_xray.sh) 和 [校验文件](https://github.com/terrytyc/vps-manager-public/releases/latest/download/config_xray.sh.sha256)。运行 `sha256sum -c --strict config_xray.sh.sha256 && bash -n config_xray.sh`，失败时停止。也可按首页说明从源码构建。

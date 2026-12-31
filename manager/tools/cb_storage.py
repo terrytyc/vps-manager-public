@@ -98,9 +98,6 @@ def valid_path(c,name,typ,to=''):
     need(name and not any(unicodedata.category(ch).startswith('C') for ch in name))
     need(all(n not in ('','.','..') for n in name.split('/')))
     need(name in monitored(c) or any(name.startswith(t+'/') for t in trees[c]))
-    if name==acme_header:
-        need(typ=='f')
-        return
     need(not exclude(c,name) and (name not in files[c] or typ=='f') and (name not in trees[c] or typ=='d'))
     if name.startswith('var/lib/bark-server/'): need(name=='var/lib/bark-server/bark.db' and typ=='f')
     if typ=='l':
@@ -124,10 +121,10 @@ def available():
         else: ok=all(os.path.lexists(root/n) for n in required[c])
         if ok:ret.append(c)
     return ret
-def scan(home,c,archived=False):
+def scan(home,c):
     def walk(p):
         name=str(p.relative_to(home))
-        if exclude(c,name) and not (archived and name==acme_header):return
+        if exclude(c,name):return
         st=p.lstat()
         mode=stat.S_IMODE(st.st_mode)
         need(not mode&0o7000 and not p.is_mount(),'发现特殊权限或挂载点')
@@ -176,9 +173,9 @@ def bark_state(home):
         sha=hashlib.sha256(buf)
         for block in iter(lambda:f.read(1024*1024),b''):sha.update(block)
     return digest([sha.hexdigest(),stat.S_IMODE(db.stat().st_mode),stat.S_IMODE(db.parent.stat().st_mode)])
-def record(home,c,tar=None,archived=False):
+def record(home,c,tar=None):
     rows=[]
-    for n,t,m,l in scan(home,c,archived):
+    for n,t,m,l in scan(home,c):
         p=home/n
         if t=='f':
             before=p.stat()
@@ -204,19 +201,14 @@ def groups(rec):
 bases=[p for c in trees for p in monitored(c)]
 network_defaults={'net.core.default_qdisc':'fq','net.ipv4.tcp_congestion_control':'bbr'}
 def valid_sys(d):
-    need(isinstance(d,dict) and {'time','ports'}<=set(d)<={'time','ports','ufw','policy','network'} and
-         re.fullmatch(r'([01][0-9]|2[0-3]):[0-5][0-9]|off|none',d['time']) and
-         type(d['ports'])==list and all(type(n)==int and 0<n<=65535 for n in d['ports']),'计划时间或端口清单异常')
-    if 'ufw' in d:
-        rules=d['ufw']
-        need(type(rules)==list and all(isinstance(r,str) and re.fullmatch(r'[1-9][0-9]{0,4}/(tcp|udp)/[46]',r) for r in rules)
-             and rules==sorted(set(rules)) and sorted({int(r.split('/')[0]) for r in rules})==d['ports'],
-             '受管防火墙规则清单异常')
-    if 'policy' in d:check_policy(d['policy'])
-    if 'network' in d:
-        net=d['network']
-        need(isinstance(net,dict) and all(k in network_defaults and v==network_defaults[k] for k,v in net.items()),
-             '备份中的网络参数不受支持')
+    need(isinstance(d,dict) and re.fullmatch(r'([01][0-9]|2[0-3]):[0-5][0-9]|off|none',d['time']),'计划时间异常')
+    rules=d['ufw']
+    need(type(rules)==list and all(isinstance(r,str) and re.fullmatch(r'[1-9][0-9]{0,4}/(tcp|udp)/[46]',r)
+         and int(r.split('/')[0])<=65535 for r in rules) and rules==sorted(set(rules)),'受管防火墙规则清单异常')
+    check_policy(d['policy'])
+    net=d['network']
+    need(isinstance(net,dict) and all(k in network_defaults and v==network_defaults[k] for k,v in net.items()),
+         '备份中的网络参数不受支持')
     return d
 def network_state():
     values={}
@@ -225,10 +217,10 @@ def network_state():
         if path.is_file():values[k]=path.read_text().strip()
     return values
 def system_info(raw):
-    d=valid_sys(json.loads(raw))
+    d=json.loads(raw)
     d['policy']=read_policy()
     d['network']={k:v for k,v in network_state().items() if network_defaults[k]==v}
-    return d
+    return valid_sys(d)
 
 def agh_target(d,home):
     # 仅在原始包与清单逐字节核验后转换暂存副本。目标机账号和权限不取自归档。
@@ -252,40 +244,29 @@ def agh_target(d,home):
     d['parts']['agh']['roots']=groups(record(home,'agh'))
 
 job_path='etc/logrotate.d/xray_manager_jobs'
-def job_rule(key):
-    value=os.environ.get('CB_JOB_'+key)
-    return (value+'\n').encode() if value else None
-current_job,weekly_job,legacy_job=map(job_rule,('RULE','WEEKLY','LEGACY'))
-job_templates={v for v in (current_job,weekly_job,legacy_job) if v}
+# 当前脚本在不同主机上备份的受管现场可不同，恢复一律生成当前模板。
+current_job=(os.environ['CB_JOB_RULE']+'\n').encode()
+job_templates={(os.environ[k]+'\n').encode() for k in ('CB_JOB_RULE','CB_JOB_WEEKLY','CB_JOB_LEGACY')}
 def job_digest(data,mode=0o644):
     return digest([(job_path,'f',mode,hashlib.sha256(data).hexdigest())])
 
 def system_target(d,home):
     x=d['parts']['system']
-    weekly_root=None
-    # 只转换原始摘要校验通过的暂存副本。已知的旧文件名和按周轮转规则统一迁移。
     if x['roots']:
-        target=home/job_path
         local=root/job_path
-        archived=target.is_file()
         if os.path.lexists(local):
             parents(local.parent)
             need(regular(local) and local.read_bytes() in job_templates,
                  '本机维护日志轮转规则包含自定义内容，请先核对。')
-        if archived or regular(local):
-            data=(target if archived else local).read_bytes()
-            need(current_job and data in job_templates,'维护日志轮转规则包含自定义内容，请先核对。')
-            # 旧脚本把旧文件名转换为按周模板后才计算进度摘要。
-            if weekly_job and (not archived or data in (weekly_job,legacy_job)):
-                weekly_root=x['roots'][job_path] if archived and data==weekly_job else job_digest(weekly_job)
-            if not archived or data!=current_job:
-                target.parent.mkdir(parents=True,exist_ok=True)
-                target.write_bytes(current_job)
-                target.chmod(0o644)
-                x['roots']=groups(record(home,'system'))
+        if job_path in x['roots'] or local.exists():
+            target=home/job_path
+            target.parent.mkdir(parents=True,exist_ok=True)
+            target.write_bytes(current_job)
+            target.chmod(0o644)
+            x['roots']=groups(record(home,'system'))
     # 镜像提供的 BBR/fq 只记录生效值。目标机缺省时按 tuning_render 顺序补入受管模板。
-    wanted=x['system'].get('network')
-    if not wanted:return weekly_root
+    wanted=x['system']['network']
+    if not wanted:return
     rel='etc/sysctl.d/99-xray.conf'
     target=home/rel
     lines=target.read_text().splitlines(True) if target.is_file() else []
@@ -318,7 +299,6 @@ def system_target(d,home):
         target.write_text(''.join(lines))
         target.chmod(0o644)
         x['roots']=groups(record(home,'system'))
-    return weekly_root
 def validate_meta(d):
     need(d['format']==1 and stamp.fullmatch(d['id']) and d['kind'] in (*events,'manual') and clean(d['note']))
     need(type(d['created'])==int and type(d['parts'])==dict)
@@ -329,12 +309,11 @@ def validate_meta(d):
         need(set(x['roots'])<=set(monitored(c)) and all(hex64.fullmatch(v) for v in x['roots'].values()))
         if c=='system':
             inf=valid_sys(x['system'])
-            if 'deployed' in x:need(x['deployed'] is True and 'partial' not in x)
             if 'partial' in x:
                 need(x['partial']=='retained' and (d['kind']=='manual' or
                      (inf['time']=='none' and files['system'][0] not in x['roots'])))
             if not x['roots']:
-                need('policy' in inf and not inf.get('network') and inf['time']=='none' and not inf['ports'],
+                need(not inf['network'] and inf['time']=='none' and not inf['ufw'],
                      '仅策略备份中的系统设置异常')
         elif x.get('partial')=='data':
             need(data_only(c) and any(data_only(c)==k or data_only(c).startswith(k+'/') for k in x['roots']))
@@ -364,8 +343,7 @@ def listing(menu=False):
                 else:print('  已略过异常恢复点 '+p.name,file=sys.stderr)
     return sorted(items,key=lambda d:(d['created'],d['id']),reverse=True)
 def plan_issue(x,archive):
-    # 对齐 daily_load 和 cb_daily_validate。旧清单没有记录开关，只读系统包中的日计划，
-    # 不因修复前的现场不一致而禁止备份或误删最后一个可恢复的计划。
+    # 计划以主机上的开关文件和定时时间为准，异常副本不能挤掉最后一个可恢复的计划。
     if x.get('partial')=='retained':return ''
     # 轮换只依据归档本身。目标机的自定义规则在恢复预览和提交时另行保护。
     if job_path in x['roots']:
@@ -409,29 +387,7 @@ def partfile(d,c,*,plan=''):
         if issue:
             if plan=='restore':raise InvalidPlan(issue)
             print('  系统设置仅供核对，不能自动恢复  '+ident+'  '+issue,file=sys.stderr)
-    # 旧版可能为零字节的配置或注册库生成了正确的摘要。这种副本不能挤掉可用的恢复点。
-    if c in data_labels:
-        label=data_labels[c]
-        try:
-            with tarfile.open(p,'r:gz') as tar:
-                data=tar.getmember(data_only(c))
-                need(data.isfile() and data.size>0,names[c]+' 备份中的'+label+'为空或异常。')
-        except KeyError:
-            # 卸载后残留资料可以单独归档，但不能作为组件恢复。
-            need(x.get('partial')=='retained',names[c]+' 备份缺少'+label+'。')
-        except (tarfile.TarError,EOFError) as e:
-            raise Invalid(names[c]+' 压缩包无法读取。') from e
     return p
-def checked_roots(d,c,home):
-    # 旧恢复点先按原始清单完整核验，再排除响应头参与比较和部署。
-    rows=record(home,c,archived=True)
-    actual=groups(rows)
-    need(actual==d['parts'][c]['roots'],names[c]+' 解包后内容校验失败')
-    if c=='xray':
-        need(light_home(home)==(d['parts'][c].get('mode')=='light'),'Xray 恢复点模式与管理参数不一致')
-    if c=='acme' and (home/acme_header).is_file():
-        return groups(r for r in rows if r[0]!=acme_header)
-    return actual
 def unpack(d,c,home,*,plan=''):
     p=partfile(d,c,plan=plan)
     seen=set(); dirs=[]; total=0
@@ -446,6 +402,7 @@ def unpack(d,c,home,*,plan=''):
             need(not os.path.lexists(dest))
             dest.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
             if typ=='f':
+                if n==data_only(c):need(item.size>0,names[c]+' 备份中的'+data_labels[c]+'为空。')
                 total+=item.size
                 need(total<=8*1024**3 and item.size>=0 and shutil.disk_usage(home).free>item.size+16*1024**2,'空间不足或归档过大')
                 with t.extractfile(item) as stream, dest.open('xb') as f:shutil.copyfileobj(stream,f)
@@ -454,15 +411,26 @@ def unpack(d,c,home,*,plan=''):
                 dest.mkdir();dirs.append((dest,item.mode))
             else: dest.symlink_to(item.linkname)
     for dest,m in dirs:dest.chmod(m)
-    actual=checked_roots(d,c,home)
-    if c=='bark' and d['parts'][c].get('db_state'):
-        need(bark_state(home)==d['parts'][c]['db_state'],'注册库校验异常')
-    return actual
+    x=d['parts'][c]
+    need(groups(record(home,c))==x['roots'],names[c]+' 解包后内容校验失败')
+    if c=='xray':need(light_home(home)==(x.get('mode')=='light'),'Xray 恢复点模式与管理参数不一致')
+    if c=='bark':need(bark_state(home)==x['db_state'],'注册库校验异常')
 
-def summarize(d):
-    return {**{k:d[k] for k in ('id','kind','note')},'components':choose(d['parts']),
-            **({'mode':'light'} if d['parts'].get('xray',{}).get('mode')=='light' else {}),
-            'size':sum(x['size'] for x in d['parts'].values())}
+def point_time(i):
+    return f'{i[:4]}-{i[4:6]}-{i[6:8]} {i[9:11]}:{i[11:13]}:{i[13:15]}'
+
+def list_points(menu):
+    kinds=dict(manual='手动',edit='修改前',install='安装或卸载前',update='更新前',restore='恢复前',scheduled='定时')
+    for d in listing():
+        i=d['id']
+        components=' '.join(choose(d['parts']))
+        if menu:
+            kind=kinds[d['kind']]
+            if d['parts'].get('xray',{}).get('mode')=='light':kind+=' · 轻量'
+            size=size_text(sum(x['size'] for x in d['parts'].values()))
+            print(i,point_time(i),kind,size,components,d['note'],sep='\t')
+        else:print(i,d['kind'],components,d['note'],sep='  ')
+
 def size_text(n):
     for unit in ('B','KiB','MiB','GiB','TiB','PiB'):
         if n<1024 or unit=='PiB':
@@ -546,26 +514,6 @@ def pending_mix():
     spec=record.get('mix')
     mix_ids(spec)
     return spec
-def archive_only(d,c,staged=None):
-    x=d['parts'][c]
-    if x.get('partial')=='retained':return True
-    if c!='system' or x['system']['time']!='none' or x.get('deployed'):return False
-    # 旧留存点只标记了残缺的站点和证书。普通装卸前备份还需确认其余组件仅剩数据，
-    # 且包内安全防护已卸载，不能仅据“未配置计划”排除正常的系统设置。
-    others=[v for k,v in d['parts'].items() if k!='system']
-    legacy=d.get('kind')=='manual' and d.get('note')=='卸载后保留数据'
-    if legacy and any(v.get('partial')=='retained' for v in others):return True
-    daily,security=files['system'][:2]
-    if ((not legacy and d.get('kind')!='install') or not others or not all(v.get('partial')=='data' for v in others)
-        or daily in x['roots'] or security not in x['roots']):return False
-    try:
-        with tarfile.open(staged or partfile(d,c),'r:gz') as tar:
-            item=tar.getmember(security)
-            if not item.isfile() or item.size>4*1024**2:return False
-            with tar.extractfile(item) as f:cfg=json.load(f)
-        return isinstance(cfg,dict) and cfg.get('installed') is False and cfg.get('mode')=='off'
-    except (Invalid,OSError,KeyError,ValueError,RecursionError,tarfile.TarError,EOFError):
-        return False
 def needs_unit(d,c):
     return d['parts'][c].get('partial')=='data' and not regular(root/required[c][1])
 def mix_load(spec):
@@ -576,13 +524,13 @@ def mix_load(spec):
     for c,i in refs.items():
         need(not os.path.lexists(restore_record(i)),'该恢复点有未完成的单点恢复，请先处理。')
         x=points[i]['parts'].get(c)
-        need(x and not archive_only(points[i],c),names[c]+' 在所选恢复点中不可用，请重新选择。')
+        need(x and x.get('partial')!='retained',names[c]+' 在所选恢复点中不可用，请重新选择。')
         parts[c]=x
     return dict(id=spec,parts=parts,origins=refs)
 retained_reason='卸载后留存资料'
 def scope_error(d,c):
     x=d['parts'][c]
-    if archive_only(d,c):return retained_reason
+    if x.get('partial')=='retained':return retained_reason
     if c not in light_parts and light_managed():return '轻量模式不管理此组件'
     if c=='xray' and (os.path.lexists(root/files[c][0]) or regular(retained)) and light_managed()!=(x.get('mode')=='light'):
         return '部署模式不同，请先切换模式'
@@ -623,10 +571,7 @@ def restore_scope(d,cs):
     owned(p)
     record=json.loads(p.read_text())
     need(type(record)==dict,'恢复记录异常')
-    if 'selected' not in record:
-        print('  上次恢复未完成，记录未包含勾选范围。请重新选择原范围。',file=sys.stderr)
-        return cs
-    chosen=record['selected']
+    chosen=record.get('selected')
     need(type(chosen)==list and choose(chosen)==chosen and set(chosen)<=set(d['parts']),'上次勾选范围记录异常')
     print('  仅重试上次勾选的组件  '+'、'.join(names[c] for c in chosen),file=sys.stderr)
     need(set(chosen)<=set(cs),'上次选择的组件当前不可用，未缩小恢复范围。')
@@ -674,7 +619,7 @@ def prune_plan():
                 continue
             counts[c]+=1
             # 若最近的副本只有配置或数据库，额外保护最后一份含服务单元的完整副本。
-            complete=bool(d['parts'][c]['roots']) and not d['parts'][c].get('partial') and not archive_only(d,c)
+            complete=bool(d['parts'][c]['roots']) and not d['parts'][c].get('partial')
             if counts[c]>keep and (not complete or c in full):
                 expired.append(c)
             if complete:
@@ -708,12 +653,7 @@ def drop(d,comps):
         p.rename(tmp)
         shutil.rmtree(tmp)
     else:
-        # 同点的组件是旧系统包的判别依据。仅数据包或完整组件先过期，都不能改变原判定。
-        system=d['parts'].get('system') if 'system' not in comps else None
-        if system and archive_only(d,'system'):system['partial']='retained'
         for c in comps:del d['parts'][c]
-        if system and not system.get('partial') and archive_only(d,'system'):
-            system['deployed']=True
         seal(p,d)
         for f in targets:f.unlink()
 def prune(plan):
@@ -775,18 +715,23 @@ def capture(kind,note,sysinfo,selected,residual=False):
                 x['partial']='data'
                 print('  '+names[c]+' 缺少服务单元，仅保留配置或数据。恢复时保留目标机服务单元。',file=sys.stderr)
             if c=='system':
-                x['system']=system_info(sysinfo) if rows else dict(time='none',ports=[],policy=pol)
+                x['system']=system_info(sysinfo) if rows else dict(time='none',ufw=[],network={},policy=pol)
                 if (rows and x['system']['time']=='none' and files[c][0] not in x['roots']
                     and regular(retained) and not has_services()):
                     x['partial']='retained'
             if c=='bark':x['db_state']=bark_state(root)
             meta['parts'][c]=x
-        # 重装时可能已移走卸载清单。与历史包共用识别条件，轮换掉关联数据包后仍可区分。
-        if 'system' in cs and archive_only(meta,'system',tmp/'system.tar.gz'):
+        # 重装清理可能已移走卸载标记。只在备份时根据本机留存数据认定一次。
+        if kind=='install' and 'system' in cs and len(cs)>1 and not has_services():
             x=meta['parts']['system']
-            # 仍有其它受管服务时，记录现场证据，避免迁移后误判为全卸载留存。
-            if 'partial' not in x and has_services():x['deployed']=True
-            else:x['partial']='retained'
+            if (x['system']['time']=='none' and files['system'][0] not in x['roots'] and
+                all(v.get('partial')=='data' for k,v in meta['parts'].items() if k!='system')):
+                guard=root/files['system'][1]
+                if regular(guard):
+                    try:cfg=json.loads(guard.read_text())
+                    except (ValueError,RecursionError):cfg=None
+                    if isinstance(cfg,dict) and cfg.get('installed') is False and cfg.get('mode')=='off':
+                        x['partial']='retained'
         if kind!='manual' and pol['dedup']:
             same=True
             # 必须是同一完整的近期恢复点，不能因为各有零散旧副本而跳过组合备份。
@@ -799,15 +744,12 @@ def capture(kind,note,sysinfo,selected,residual=False):
                         if c=='bark' and x.get('db_state') and x['db_state']==y.get('db_state'):
                             previous={**previous,trees[c][0]:x['roots'][trees[c][0]]}
                         try:
-                            if c=='acme' and x['roots']!=previous:
-                                with tempfile.TemporaryDirectory(dir=store,prefix='.verify-') as scratch:
-                                    previous=unpack(d,c,P(scratch))
-                            elif c=='agh' and x['roots']!=previous:
+                            if c=='agh' and x['roots']!=previous:
                                 if agh_reordered(d,tmp,x['roots']):previous=x['roots']
                             else:partfile(d,c)
                         except (Invalid,OSError,tarfile.TarError,EOFError):same=False;break
                         if (x['roots']!=previous or x.get('system')!=y.get('system') or
-                            (c=='system' and (x.get('partial')=='retained')!=archive_only(d,c))):
+                            x.get('partial')!=y.get('partial')):
                             same=False;break
                     if same:
                         print('same');return
@@ -824,18 +766,12 @@ def capture(kind,note,sysinfo,selected,residual=False):
         print(ident)
     finally:
         if tmp.exists():shutil.rmtree(tmp)
-def source_id(d,cs):
-    identity={c:d['parts'][c] for c in cs}
-    if d['id'].startswith('mix:'):identity=[d['origins'],identity]
-    return digest(identity)
-
-def comparison(d,cs,sysinfo,origin):
+def comparison(d,cs,sysinfo,source):
     state={}; diff={}; policy_change=None; network={}
     light=d['parts']['xray'].get('mode')=='light' if 'xray' in cs else light_managed()
     need(not light or set(cs)<=set(light_parts),'轻量 Xray 不可与网站、证书或 Bark 组合恢复')
     for c in cs:
         x=d['parts'][c]
-        need(not archive_only(d,c),names[c]+' 为卸载后留存资料，请使用卸载前恢复点。')
         current=groups(record(root,c))
         state[c]=current
         changed=[n for n in monitored(c) if x['roots'].get(n)!=current.get(n)]
@@ -851,27 +787,17 @@ def comparison(d,cs,sysinfo,origin):
             current_info=state['runtime']=system_info(sysinfo)
             saved=x['system']
             if not x['roots']:changed=[]  # 卸载后单独留存的策略不能覆盖目标机的文件或计划。
-            network=saved.get('network',{})
+            network=saved['network']
             if network:state['kernel']=network_state()
-            # 旧归档只知道端口号。新归档的规则仅用于比较，应用时按本机 SSH 及服务重算。
-            if x['roots'] and (any(current_info[k]!=saved[k] for k in ('time','ports')) or
-                               ('ufw' in saved and 'ufw' in current_info and saved['ufw']!=current_info['ufw']) or
-                              any(current_info['network'].get(k)!=v for k,v in network.items())):
+            # 受管规则只用于比较，应用时按本机 SSH 及服务重算。
+            if x['roots'] and (any(current_info[k]!=saved[k] for k in ('time','ufw')) or
+                               any(current_info['network'].get(k)!=v for k,v in network.items())):
                 changed.append('@system')
-            if 'policy' in saved and saved['policy']!=current_info['policy']:
+            if saved['policy']!=current_info['policy']:
                 policy_change={'before':current_info['policy'],'after':saved['policy']}
                 changed.append('@policy')
         if changed:diff[c]=changed
-    # 旧进度使用暂存转换后的摘要。按原版本逐字重算来源和发布前状态，不能只比较组件名。
-    version=digest([d,state])
-    compat=[dict(source=source_id(d,cs),version=version)]
-    if origin.get('weekly'):
-        x=d['parts']['system']
-        previous={**x,'roots':{**x['roots'],job_path:origin['weekly']}}
-        weekly={**d,'parts':{**d['parts'],'system':previous}}
-        compat.append(dict(source=source_id(weekly,cs),version=digest([weekly,state]),
-                           weekly_match=state['system'].get(job_path)==origin['weekly']))
-    return dict(selected=cs,diff=diff,version=version,source=origin['source'],compat=compat,policy_change=policy_change,network=network,
+    return dict(selected=cs,diff=diff,version=digest([d,state]),source=source,policy_change=policy_change,network=network,
                 mode='light' if light else 'full',
                 system_files='system' in cs and bool(d['parts']['system']['roots']),
                 partial=[c for c in cs if d['parts'][c].get('partial')],
@@ -903,13 +829,10 @@ def rights(c,n,target):
         for p in target.glob('.xray-pair.*/private.key'):
             need(regular(p))
             if os.environ.get('CB_XRAY_REMOVED')!='1':shutil.chown(p,group='xray')
-def publish(d,cs,home,prior,sysinfo,origin,seed=False,retain=False):
-    plan=comparison(d,cs,sysinfo,origin)
-    need(plan==prior,'确认后目标或备份已变化，请重新预览')
+def publish(d,home,plan,seed=False,retain=False):
     pending=[]; work=[]
     try:
         for c,nodes in plan['diff'].items():
-            need(groups(record(home,c))==d['parts'][c]['roots'],'暂存区发生变化')
             for n in nodes:
                 if n in ('@system','@policy'):continue
                 # 新机由目标机安装程序生成单元，避免残缺单元被误认为已有服务。
@@ -924,7 +847,6 @@ def publish(d,cs,home,prior,sysinfo,origin,seed=False,retain=False):
                 if src.exists():
                     if src.is_dir():
                         shutil.copytree(src,obj,symlinks=True)
-                        if n=='root/.acme.sh':(obj/'http.header').unlink(missing_ok=True)
                         # 排除项仅属于当前机器，保持本机响应头、日志和正在使用的锁文件。
                         if c=='acme' and dst.exists():
                             for old in dst.rglob('*'):
@@ -936,7 +858,6 @@ def publish(d,cs,home,prior,sysinfo,origin,seed=False,retain=False):
                     else:shutil.copy2(src,obj)
                     if not base:rights(c,n,obj)
                 pending.append((dst,obj))
-        need(comparison(d,cs,sysinfo,origin)==prior,'准备期间目标已改变，请重新预览')
         for dst,obj in pending:
             if not obj.exists():dst.rename(obj)
             elif dst.is_dir():swap_dirs(obj,dst)
@@ -1044,7 +965,7 @@ def main():
         need(cs,'该恢复点没有可用组件。')
         print(' '.join(cs))
     elif op=='list':
-        for d in listing():print(jsonstr(summarize(d)))
+        list_points(args==['menu'])
     elif op=='retention':retention_candidates()
     elif op=='finish-restore':prune(prune_plan())
     elif op=='save':capture(*args[:3],args[3:])
@@ -1072,14 +993,14 @@ def main():
             for c in (('xray','nginx','acme') if len(rest)==2 else ('acme',)):unpack(d,c,scratch)
         elif op=='details':
             print('  恢复点      '+i)
-            print(f'  北京时间    {i[:4]}-{i[4:6]}-{i[6:8]} {i[9:11]}:{i[11:13]}:{i[13:15]}')
+            print('  北京时间    '+point_time(i))
             print('  备注        '+(d['note'] or '无'))
             for c in choose(d['parts']):
                 x=d['parts'][c]
                 print('  '+names[c]+'  '+str(x['size'])+' 字节')
                 if c=='xray':print('    部署模式  '+('轻量' if x.get('mode')=='light' else '完整'))
                 if x.get('partial')=='data':print('    仅配置或数据，不含服务单元。')
-                if archive_only(d,c):print('    卸载保留资料，仅用于人工核对或提取。')
+                if x.get('partial')=='retained':print('    卸载保留资料，仅用于人工核对或提取。')
                 for n in sorted(x['roots']):print('    /'+n)
                 if c=='system':
                     inf=x['system']
@@ -1091,15 +1012,12 @@ def main():
                         except (OSError,Invalid):issue='系统压缩包损坏'
                     if issue:print('    仅供核对，不能自动恢复  '+issue)
                     else:print('    每日维护  '+{'off':'已停用','none':'未配置'}.get(inf['time'],inf['time']))
-                    if 'ufw' in inf:
-                        for family in ('4','6'):
-                            rules=[r[:-2] for r in inf['ufw'] if r.endswith('/'+family)]
-                            print('    受管 IPv'+family+'  '+(', '.join(rules) or '无记录'))
-                    else:print('    受管端口（旧记录）  '+(', '.join(map(str,inf['ports'])) or '无记录'))
-                    if inf.get('network'):print('    网络调优  '+' / '.join(v for v in ('bbr','fq') if v in inf['network'].values()))
-                    if 'policy' in inf:
-                        pol=inf['policy']
-                        print(f"    自动备份  每个组件保留 {pol['keep']} 份，去重"+('开启' if pol['dedup'] else '关闭'))
+                    for family in ('4','6'):
+                        rules=[r[:-2] for r in inf['ufw'] if r.endswith('/'+family)]
+                        print('    受管 IPv'+family+'  '+(', '.join(rules) or '无记录'))
+                    if inf['network']:print('    网络调优  '+' / '.join(v for v in ('bbr','fq') if v in inf['network'].values()))
+                    pol=inf['policy']
+                    print(f"    自动备份  每个组件保留 {pol['keep']} 份，去重"+('开启' if pol['dedup'] else '关闭'))
         elif op in ('delete-state','retry-state'):print(delete_state(i))
         elif op=='abandon-single':
             state=delete_state(i)
@@ -1122,33 +1040,32 @@ def main():
             for c in cs:
                 reason=scope_error(d,c)
                 need(not reason,names[c]+' '+reason+'，请重新选择。')
-            # 新进度按原始清单、勾选范围与来源编号识别，不随转换模板变化。
-            origin=dict(source=digest([i,source_id(d,cs)]))
+            source=digest([i,{c:d['parts'][c] for c in cs}])
             home=P(tmp)/'root'; plan=P(tmp)/'plan.json'
             parents(home)
             if op=='preview':
                 home.mkdir()
-                for c in cs:d['parts'][c]['roots']=unpack(d,c,home,plan='restore')
+                for c in cs:unpack(d,c,home,plan='restore')
                 if 'agh' in cs:agh_target(d,home)
-                if 'system' in cs:origin['weekly']=system_target(d,home)
-                atom(plan,comparison(d,cs,info,origin))
+                if 'system' in cs:system_target(d,home)
+                current=comparison(d,cs,info,source)
+                atom(plan,current)
+                # 空机可能尚无 jq。直接返回向导所需摘要，完整差异保留在计划中。
+                print(current['mode'],int(current['system_files']),current['time'],current['source'],
+                      int(bool(current['policy_change'])),int(bool(current['partial'])),
+                      ' '.join(current['network']),' '.join(sorted(current['diff'])),sep='|')
             else:
-                for c in cs:partfile(d,c,plan='restore')
-                if 'acme' in cs and os.path.lexists(home/acme_header):
-                    d['parts']['acme']['roots']=checked_roots(d,'acme',home)
-                for c,normalize in (('system',system_target),('agh',agh_target)):
-                    if c not in cs:continue
-                    # 从原始归档重新计算目标摘要，不能信任预览后留在暂存区的文件。
-                    with tempfile.TemporaryDirectory(dir=store,prefix='.verify-') as scratch:
-                        unpack(d,c,P(scratch))
-                        weekly=normalize(d,P(scratch))
-                        if c=='system':origin['weekly']=weekly
-                    need(groups(record(home,c))==d['parts'][c]['roots'],names[c]+' 暂存区发生变化')
-                if op=='recheck':
-                    need(comparison(d,cs,info,origin)==json.loads(plan.read_text()),'恢复点或目标已变化')
-                    return
+                # 重算预览后的暂存文件摘要。来源仍以原始清单和选区为准。
+                for c in cs:
+                    partfile(d,c,plan='restore')
+                    d['parts'][c]['roots']=groups(record(home,c))
+                current=comparison(d,cs,info,source)
+                prior=json.loads(plan.read_text())
+                need(current['source']==prior['source'] and current['version']==prior['version'],
+                     '恢复点、暂存文件或目标已变化，请重新预览')
+                if op=='recheck':return
                 if op=='seed-retained':check_retained(d['parts']['xray'].get('mode','full'))
-                publish(d,cs,home,json.loads(plan.read_text()),info,origin,op.startswith('seed'),op=='seed-retained')
+                publish(d,home,current,op.startswith('seed'),op=='seed-retained')
         else:raise Invalid('操作无效')
 try:main()
 except Invalid as e:print('  '+str(e),file=sys.stderr);sys.exit(1)

@@ -6,16 +6,14 @@ overview_io() {
 PY
 }
 overview_load() {
-    local entry
-    local -a rows
+    local snapshot key value
     [[ -f $1/overview.json && ! -L $1/overview.json ]] || return 1
-    mapfile -t rows < <(overview_io load "$1" </dev/null || :)
-    ((${#rows[@]})) && [[ ${rows[-1]} == end ]] || return 1
-    read -r OVERVIEW_UPDATED OVERVIEW_STALE OVERVIEW_GENERATION <<<"${rows[0]}"
+    snapshot=$(overview_io load "$1" </dev/null) || return 1
+    read -r OVERVIEW_UPDATED OVERVIEW_STALE OVERVIEW_GENERATION <<<"$snapshot"
     OVERVIEW=()
-    for entry in "${rows[@]:1:${#rows[@]}-2}"; do
-        OVERVIEW[${entry%%=*}]=${entry#*=}
-    done
+    while IFS='=' read -r key value; do
+        OVERVIEW[$key]=$value
+    done <<<"${snapshot#*$'\n'}"
 }
 overview_store() {
     local key
@@ -24,16 +22,10 @@ overview_store() {
     done | overview_io store "${1:-$STATE_DIR}"
 }
 overview_invalidate() {
-    # 首次采集尚未落盘时也要登记失效。子菜单的 WORK 会随操作销毁，
-    # 未部署或完整卸载时必须标记主菜单实际读取的会话目录。
-    local session=${OVERVIEW_SESSION:-} deployed=0 OVERVIEW_POLICY=${1:-}
-    if [[ -d $STATE_DIR && ! -e $STATE_DIR/uninstalled.json ]]; then
-        deployed=1
-        overview_io invalidate "$STATE_DIR" </dev/null || :
-    fi
-    if [[ -n $session && -d $session && ( $deployed == 0 || -e $session/overview.json ) ]]; then
-        overview_io invalidate "$session" </dev/null
-    fi
+    # 未部署时只标记会话目录，不创建正式缓存。
+    local dir=$STATE_DIR OVERVIEW_POLICY=${1:-}
+    if [[ ! -d $dir || -e $dir/uninstalled.json ]]; then dir=${OVERVIEW_SESSION:-}; fi
+    if [[ -n $dir ]]; then overview_io invalidate "$dir" </dev/null; fi
 }
 overview_begin() {
     overview_io begin "$1" </dev/null
@@ -64,7 +56,7 @@ overview_busy() {
 }
 # 只在主菜单主进程中重绘。未安装时限于本次会话，不创建部署目录。
 overview_prepare() {
-    local dir=$STATE_DIR failed=0 stamp='' completed=0 OVERVIEW_GENERATION=''
+    local dir=$STATE_DIR failed=0 stamp='' OVERVIEW_GENERATION=''
     if [[ ! -d $dir || -e $dir/uninstalled.json ]]; then dir=${OVERVIEW_SESSION:-$WORK}; fi
     # 只在切换部署状态时清空内存。磁盘快照损坏或暂时不可读时仍展示上次有效数据。
     if [[ $OVERVIEW_DIR != "$dir" ]]; then
@@ -74,16 +66,14 @@ overview_prepare() {
     if [[ -n $OVERVIEW_PID ]] && ! overview_busy; then
         wait "$OVERVIEW_PID" 2>/dev/null || failed=$?
         OVERVIEW_PID=''
-        # 采集期间发生写入。已有更新就显示新值，仅有失效标记则重采。
-        if ((failed==76)); then failed=0; else completed=1; fi
     fi
     if ! overview_load "$dir"; then
         OVERVIEW_STALE=1
-        if ((completed && !failed)); then failed=1; fi
-    elif ((completed)) && [[ $OVERVIEW_STALE == 0 && $OVERVIEW_GENERATION != "$OVERVIEW_BASE" ]]; then
-        # 另一份更新的有效结果已经发布，丢弃旧任务无需提示失败。
+    elif [[ $OVERVIEW_STALE == 0 && $OVERVIEW_GENERATION != "$OVERVIEW_BASE" ]]; then
         failed=0
     fi
+    # 后台结果已被后续写入作废，按本次读取的快照决定是否再采集。
+    if ((failed==76)); then failed=0; fi
     # 仅在冷启动或快照过期时读取模式，切换后不展示上个模式的入口和组件。
     if ((OVERVIEW_STALE)); then
         local current_mode=full

@@ -3,12 +3,15 @@
 import argparse, base64, hashlib, io, os, re, subprocess, tempfile, zipfile
 from pathlib import Path
 from core.registry import compile_tables
+from engine import TOOLS
 BASE=Path(__file__).resolve().parent
 # Package only the runtime sources, independent of any other local files.
 RUNTIME=(
     'engine.py',
-    'core/__init__.py','core/models.py','core/planner.py','core/result.py',
+    'core/__init__.py','core/planner.py','core/result.py',
     'security/__init__.py','security/events.py','security/host.py','security/monitor.py','security/rules.py',
+    'tools/__init__.py','tools/agh_dns_address.py','tools/agh_filter.py',
+    *(f'tools/{name}.py' for name in TOOLS),
 )
 def source(name):
     path=BASE/name
@@ -22,6 +25,7 @@ def packet():
             content=source(name).read_bytes()
             compile(content,name,'exec')
             z.writestr(zipfile.ZipInfo(name),content,zipfile.ZIP_DEFLATED)
+        z.writestr(zipfile.ZipInfo('tools/render_home.html'),source('templates/render_home.html').read_bytes(),zipfile.ZIP_DEFLATED)
     return data.getvalue()
 def build():
     payload=packet()

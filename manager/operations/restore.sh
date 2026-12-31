@@ -5,12 +5,12 @@ cb_daily_preflight() {
     mkdir "$dir" && daily_plan "$dir" "$mode" && daily_plan_clean "$dir"
 }
 cb_restore() (
-    local guard_dirty=0 mix_spec="" ref MODE=full summary system_files
+    local guard_dirty=0 mix_spec="" ref MODE=full summary system_files policy_changed partial
     local cb_network='' defer_prune=0 policy_only=0 retry_policy=0 seed_apps=0 keep_daily=0
     local -a sources=()
     local id=$1 tmp src info now at action fresh=0 cb_diff='' operation=apply
     local restore_mode=apps-only cb_host pending origin retry='' check item live_agh=''
-    local retained_db='' db_changed=0 replan=0 latest_db='' matched
+    local retained_db='' db_changed=0 replan=0 latest_db=''
     shift
     if [[ " $* " == *' system '* ]]; then restore_mode=with-system; fi
     local -a changed=() before_restore=()
@@ -20,7 +20,7 @@ cb_restore() (
     trap 'exit 1' HUP INT TERM
     src=$tmp/root
     info=$(cb_sysinfo "$@") || exit 1
-    cb_engine preview "$id" "$tmp" "$info" "$@" || die '备份校验或解包失败，未写入'
+    summary=$(cb_engine preview "$id" "$tmp" "$info" "$@") || die '备份校验或解包失败，未写入'
     cb_host=$(cb_root) || exit 1
     ui_title '恢复预览'
     if [[ $id == mix:* ]]; then
@@ -32,35 +32,33 @@ cb_restore() (
         pending=$cb_host/root/bak/components/.restore-$id.json
         ui_restore_point '恢复点' "$id"
     fi
-    summary=$(python3 -I -c 'import json,sys;p=json.load(open(sys.argv[1]));print(p.get("mode","full"),int(p["system_files"])," ".join(p["diff"]))' "$tmp/plan.json") || exit 1
-    read -r MODE system_files cb_diff <<<"$summary"
+    IFS='|' read -r MODE system_files at origin policy_changed partial cb_network cb_diff <<<"$summary"
     if [[ $MODE == light ]]; then ui_row '部署模式' '轻量（不涉及站点和证书）'; fi
     if [[ -f $pending ]]; then
         [[ ! -L $pending && $(stat -c '%a:%u' "$pending") == 600:0 ]] || die '恢复执行记录属性异常'
         cp -- "$pending" "$tmp/pending" || exit 1
         command -v jq >/dev/null || install_preview_jq
-        matched=$(jq -ce --slurpfile plan "$tmp/plan.json" '
-            select(((has("selected")|not) or .selected==$plan[0].selected) and
+        # 恢复点和重试记录各读一次，同时确定是否在发布前中断。
+        summary=$(jq -er --slurpfile plan "$tmp/plan.json" '
+            select(.selected==$plan[0].selected and .source==$plan[0].source and
             (.phase=="preparing" or .phase=="services" or .phase=="daily") and
             (.op=="apply" or .op=="seed" or .op=="seed-retained")) |
-            .source as $source | $plan[0] | first((.,.compat[]) | select(.source==$source) | {version,weekly_match})' \
-            "$tmp/pending") || die '该恢复点有未完成操作，请按上次勾选范围重试。'
-        retry=$(jq -er '.phase' "$tmp/pending")
-        # 准备阶段被中断且原文件完全未动时，重新预览常规恢复。文件已全部发布时仅重试应用。
-        if [[ $retry == preparing ]] && jq -e --argjson previous "$matched" \
-            '.prior != null and .prior==$previous.version' "$tmp/pending" >/dev/null; then
-            replan=1; retry=''
+            if .phase=="preparing" and .prior==$plan[0].version then "replan"
+            else select(.changed) | [.phase,.op,(.defer_prune==true),.bark,.changed] | join("|") end' "$tmp/pending") ||
+            die '该恢复点有未完成操作，请按上次勾选范围重试。'
+        if [[ $summary == replan ]]; then
+            replan=1
             log '  上次中断于发布前，原文件未变化，将重新生成恢复计划。'
+        else
+            local deferred
+            IFS='|' read -r retry operation deferred retained_db cb_diff <<<"$summary"
+            if [[ $deferred == true ]]; then defer_prune=1; fi
         fi
     fi
     if [[ $retry ]]; then
-        operation=$(jq -er '.op' "$tmp/pending")
-        if jq -e '.defer_prune==true' "$tmp/pending" >/dev/null; then defer_prune=1; fi
-        cb_diff=$(jq -er '.changed' "$tmp/pending")
         [[ $operation == apply ]] || fresh=1
-        retained_db=$(jq -r '.bark // ""' "$tmp/pending")
         if [[ $operation == seed-retained && " $* " == *' bark '* ]]; then
-            # 旧执行记录没有库摘要时，不能认定库差异是原计划中的保留项。
+            # 只接受本次恢复记录中明确保留的注册库。
             if [[ -z $retained_db ]] && jq -e '(.diff.bark // []) | index("var/lib/bark-server")' "$tmp/plan.json" >/dev/null; then
                 die '缺少上次保留的 Bark 注册库摘要，请核对保留数据备份。'
             fi
@@ -80,9 +78,7 @@ cb_restore() (
             '.policy_change!=null and .policy_change==$prior[0].policy_change' "$tmp/plan.json" >/dev/null; then
             retry_policy=1
         fi
-        # 仅在来源与旧版本一致，且本机仍为当时发布的原版周轮转文件时保留该文件。
-        jq -e --arg op "$operation" --argjson policy "$retry_policy" --argjson previous "$matched" 'all(.diff[][];
-            ($previous.weekly_match==true and .=="etc/logrotate.d/xray_manager_jobs") or
+        jq -e --arg op "$operation" --argjson policy "$retry_policy" 'all(.diff[][];
             .=="@system" or ($policy==1 and .=="@policy") or ($op!="apply" and startswith("etc/systemd/system/")) or
             ($op=="seed-retained" and .=="var/lib/bark-server"))' "$tmp/plan.json" >/dev/null ||
             die '上次恢复未完成，且文件再次变更。请先核对现有配置与恢复点。'
@@ -146,11 +142,7 @@ cb_restore() (
         ((fresh)) || die '缺少 jq，请先安装依赖'
         install_preview_jq
     fi
-    at=$(jq -er '.time' "$tmp/plan.json")
-    if [[ $retry ]]; then origin=$(jq -er .source "$tmp/pending")
-    else origin=$(jq -er .source "$tmp/plan.json"); fi
-    cb_network=$(jq -r '(.network // {})|keys|join(" ")' "$tmp/plan.json")
-    if jq -e '.policy_change!=null' "$tmp/plan.json" >/dev/null; then
+    if ((policy_changed)); then
         defer_prune=1
         if [[ ! $retry ]] && jq -e '.diff=={"system":["@policy"]}' "$tmp/plan.json" >/dev/null; then policy_only=1; fi
         jq -r 'def display: if .==true then "开" elif .==false then "关" elif type=="array" then join("、") else tostring end;
@@ -161,7 +153,7 @@ cb_restore() (
             "  "+.value+"  "+($p.before[$k]|display)+" → "+($p.after[$k]|display)' "$tmp/plan.json"
         log '  恢复备份策略后，本次不清理已有恢复点。'
     fi
-    if jq -e '(.partial // [])|length>0' "$tmp/plan.json" >/dev/null; then
+    if ((partial)); then
         (( !fresh )) || die '所选恢复点包含仅数据备份，整机部署请选择包含服务单元的完整恢复点。'
         ui_warn '包含仅数据备份，保留本机服务单元。'
     fi

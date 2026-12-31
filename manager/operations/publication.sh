@@ -62,8 +62,8 @@ enable_proxy_services() {
 light_restore_edit() {
     local STAGE=$undo CB_SKIP=1
     read_state "$STAGE/settings.json"
-    if ((changed)); then publish_config; fi
-    if ((state_changed)); then xm_install "$STAGE/settings.json" "$STATE_DIR/settings.json" 0600; fi
+    if [[ -v actions[config] ]]; then publish_config; fi
+    if [[ -v actions[settings.json] ]]; then xm_install "$STAGE/settings.json" "$STATE_DIR/settings.json" 0600; fi
     if ((service_attempted)); then
         if [[ ${actions[@xray]} == start ]]; then
             service_apply xray stop
@@ -106,7 +106,8 @@ config_commit_exit() {
 commit_config() (
     local mode=$1 main=$NG_MAIN bark=keep check_fw=0 handover=${handover:-}
     local nglimit=${UNIT%/*}/nginx.service.d/override.conf ngrotate=${ROTATE%/*}/nginx
-    local -A actions=() cfg_todo=()
+    local -I -A actions
+    local -A cfg_todo=()
     local tracking=0 retry=0 fw=none undo='' service_attempted=0 fw_attempted=0
     if [[ ${DEFER_FIREWALL:-0} == 0 ]]; then
         trap config_commit_exit EXIT
@@ -116,34 +117,27 @@ commit_config() (
         stage_services
         if ! is_light; then stage_bark; fi
     fi
-    build_plan commit "$mode" actions || die '未通过变更计划校验'
-    if ((! ${CONFIG_APPLY_EXTERNAL:-0})); then
-        config_apply_check_preview
-        if config_apply_pending; then
-            config_apply_merge actions
-            retry=1
-            fw=${actions[@ufw]}
-        fi
+    if [[ -z ${actions[@xray]:-} ]]; then
+        build_plan actions || die '生成变更计划失败'
+        if ((! ${CONFIG_APPLY_EXTERNAL:-0})) && config_apply_pending; then config_apply_merge actions; fi
     fi
-    local changed=0 site_changed=0 state_changed=0 unit_changed=0 main_changed=0 rotate_changed=0
-    local bark_changed=0 limit_changed=0 ngrotate_changed=0
-    if [[ -n ${actions[config]:-} ]]; then changed=1; fi
-    if [[ -n ${actions[site.conf]:-} ]]; then site_changed=1; fi
-    if [[ -n ${actions[settings.json]:-} ]]; then state_changed=1; fi
-    if [[ -n ${actions[unit]:-} ]]; then unit_changed=1; fi
-    if [[ -n ${actions[nginx.conf]:-} ]]; then main_changed=1; main=$STAGE/nginx.conf; fi
-    if [[ -n ${actions[rotate]:-} ]]; then rotate_changed=1; fi
-    if [[ -n ${actions[bark.conf]:-} ]]; then bark_changed=1; bark=$STAGE/bark.conf; fi
-    if [[ -n ${actions[nginx-limit.conf]:-} ]]; then
+    if [[ -n ${actions[@pending]:-} ]]; then
+        retry=1
+        fw=${actions[@ufw]}
+    fi
+    local writes=0 web_changed=0
+    if [[ -n ${actions[@backup]} ]]; then writes=1; fi
+    if [[ -v actions[nginx.conf] ]]; then main=$STAGE/nginx.conf; fi
+    if [[ -v actions[bark.conf] ]]; then bark=$STAGE/bark.conf; fi
+    if [[ -v actions[site.conf] || -v actions[bark.conf] || -v actions[nginx.conf] ]]; then web_changed=1; fi
+    if [[ -v actions[nginx-limit.conf] ]]; then
         [[ ! -L $nglimit && ! -L ${nglimit%/*} ]] || die 'Nginx 服务覆盖文件路径异常'
-        limit_changed=1
     fi
-    if [[ -n ${actions[nginx-rotate]:-} ]]; then
+    if [[ -v actions[nginx-rotate] ]]; then
         logrotate -d "$STAGE/nginx-rotate" > "$STAGE/logcheck" 2>&1 || die 'Nginx 轮转候选校验失败'
-        ngrotate_changed=1
     fi
     if ! is_light; then
-        if ((site_changed || bark_changed || main_changed)); then
+        if ((web_changed)); then
             nginx_preflight "$STAGE/site.conf" "$main" "$bark"
         else
             nginx_check
@@ -152,13 +146,12 @@ commit_config() (
     if ((P_TLS)) && ! tls_proxy_layout "$STAGE/config" "$STAGE/site.conf" "$P_TLS"; then
         ensure_xray_cert_access
     fi
-    if (((mode && !retry) || site_changed)) || { ((changed)) &&
+    if ((mode && !retry)) || [[ -v actions[site.conf] ]] || { [[ -v actions[config] ]] &&
         { ! jq -e --arg v "$P_VIS" --arg r "$P_REAL" --arg t "$P_TLS" \
             '.P_VIS==$v and .P_REAL==$r and .P_TLS==$t' "$STATE_DIR/settings.json" >/dev/null 2>&1 ||
           ufw_h3_changed xray_h3 "$CONF" "$STAGE/config"; }; }; then
         check_fw=1
     fi
-    local writes=$((changed || site_changed || bark_changed || unit_changed || main_changed || rotate_changed || state_changed || limit_changed || ngrotate_changed))
     if ((writes)); then
         local -a cb_parts=()
         read -r -a cb_parts <<<"${actions[@backup]}"
@@ -169,7 +162,7 @@ commit_config() (
             light_installed || die '原部署不是轻量模式，请使用模式切换入口。'
             undo=$(mktemp -d "$WORK/before-edit.XXXXXXXX")
             cp -- "$STATE_DIR/settings.json" "$undo/settings.json"
-            if ((changed)); then cp -a -- "$CONF" "$undo/config"; fi
+            if [[ -v actions[config] ]]; then cp -a -- "$CONF" "$undo/config"; fi
         fi
     fi
     # 先登记动作，再写站点。此后每完成一步，只从记录中去掉这一步。
@@ -182,7 +175,7 @@ commit_config() (
         config_apply_save cfg_todo
         tracking=1
     fi
-    if [[ ${RI_TRACK_CONFIG:-0} == 1 ]] && ((unit_changed || changed)); then
+    if [[ ${RI_TRACK_CONFIG:-0} == 1 && ( -v actions[unit] || -v actions[config] ) ]]; then
         if ! (ri_track_xray 配置); then
             # 尚未写入任何配置。程序覆盖自己的待应用记录仍由重装流程负责。
             if ((tracking && !retry)); then rm -f -- "$STATE_DIR/config.pending-apply"; fi
@@ -190,23 +183,23 @@ commit_config() (
         fi
     fi
     if ((writes)); then
-        if ((site_changed)); then xm_install "$STAGE/site.conf" "$SITE" 0644; fi
-        if ((bark_changed)); then
+        if [[ -v actions[site.conf] ]]; then xm_install "$STAGE/site.conf" "$SITE" 0644; fi
+        if [[ -v actions[bark.conf] ]]; then
             xm_install "$bark" "$BARK_SITE" 0644
             rm -f -- "$STATE_DIR/bark-site.removed"
         fi
-        if ((main_changed)); then xm_install "$main" "$NG_MAIN" 0644; fi
-        if ((site_changed || bark_changed || main_changed)); then nginx_check; fi
-        if ((unit_changed)); then xm_install "$STAGE/unit" "$UNIT" 0644; fi
-        if ((rotate_changed)); then xm_install "$STAGE/rotate" "$ROTATE" 0644; fi
-        if ((limit_changed)); then
+        if [[ -v actions[nginx.conf] ]]; then xm_install "$main" "$NG_MAIN" 0644; fi
+        if ((web_changed)); then nginx_check; fi
+        if [[ -v actions[unit] ]]; then xm_install "$STAGE/unit" "$UNIT" 0644; fi
+        if [[ -v actions[rotate] ]]; then xm_install "$STAGE/rotate" "$ROTATE" 0644; fi
+        if [[ -v actions[nginx-limit.conf] ]]; then
             if [[ ! -d ${nglimit%/*} ]]; then install -d -m 755 "${nglimit%/*}"; fi
             xm_install "$STAGE/nginx-limit.conf" "$nglimit" 0644
         fi
-        if ((ngrotate_changed)); then xm_install "$STAGE/nginx-rotate" "$ngrotate" 0644; fi
+        if [[ -v actions[nginx-rotate] ]]; then xm_install "$STAGE/nginx-rotate" "$ngrotate" 0644; fi
         if ((handover)); then release_tls_port; fi
-        if ((changed)); then publish_config; fi
-        if ((state_changed)); then xm_install "$STAGE/settings.json" "$STATE_DIR/settings.json" 0600; fi
+        if [[ -v actions[config] ]]; then publish_config; fi
+        if [[ -v actions[settings.json] ]]; then xm_install "$STAGE/settings.json" "$STATE_DIR/settings.json" 0600; fi
     else
         log "受管文件无变化"
     fi
@@ -228,7 +221,7 @@ commit_config() (
         fi
         if ((tracking)); then cfg_todo[@nginx]=keep; config_apply_save cfg_todo; fi
     fi
-    if ((limit_changed)) && [[ ${actions[@nginx]} != restart && ${actions[@nginx]} != start ]]; then
+    if [[ -v actions[nginx-limit.conf] ]] && [[ ${actions[@nginx]} != restart && ${actions[@nginx]} != start ]]; then
         log "Nginx 服务上限已持久化，原有主进程保留，下次完整启动时生效。"
     fi
     if [[ ${actions[@xray]} != keep || ${actions[@nginx]} != keep ]]; then sleep 2; fi

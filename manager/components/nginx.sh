@@ -1,9 +1,5 @@
 # 新机采用 VPS 实测模板，已有非受管站点或模块时保留全局配置。
-render_home() {
-    cat <<'HTML'
-@@file templates/render_home.html
-HTML
-}
+render_home() { vps_engine homepage; }
 ng_limits() {
     local max=1048576
     if [[ -r /proc/sys/fs/nr_open ]]; then read -r max </proc/sys/fs/nr_open; fi
