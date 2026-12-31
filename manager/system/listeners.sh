@@ -6,15 +6,6 @@ tls_proxy_layout() {
         grep -Fq 'grpc_pass grpc://127.0.0.1:18083;' "$site" &&
         jq -e '.inbounds[0] | .port==18083 and .listen=="127.0.0.1" and .streamSettings.security=="none"' "$f" >/dev/null
 }
-# 仅在显式恢复经校验的原站点时，允许修复站点已替换而 06 入站仍未切换的中间状态。
-restore_proxy_owner() {
-    local p=$1
-    [[ ${2:-0} == 2 ]] &&
-        tls_proxy_layout "$STAGE/config" "$STAGE/site.conf" "$p" &&
-        tls_proxy_layout "$CONF" "$STAGE/site.conf" "$p" &&
-        cmp -s "$CONF/06_tls_xhttp_standalone.json" "$STAGE/config/06_tls_xhttp_standalone.json" &&
-        jq -e --arg p "$p" '.version==2 and .P_TLS==$p' "$STATE_DIR/settings.json" >/dev/null
-}
 site_listens_local() {
     [[ -f $1 ]] && grep -Eq "^[[:space:]]*listen[[:space:]]+127[.]0[.]0[.]1:$2([[:space:]]|;)" "$1"
 }
@@ -44,15 +35,15 @@ check_ports() {
     if ! is_light; then
         ports+=(80 8443 8444 18081 18082 "$P_TLS")
         if site_h3 "$STAGE/site.conf"; then h3_socket 443 nginx plan; fi
-        if ((P_TLS)) && xray_h3 "$STAGE/config" "$P_TLS"; then h3_socket "$P_TLS" xray plan; fi
+        if ((P_TLS)) && [[ ${INITIAL_PORTS:-} != *" $P_TLS "* ]] && xray_h3 "$STAGE/config" "$P_TLS"; then h3_socket "$P_TLS" xray plan; fi
     fi
     for p in "${ports[@]}"; do
-        [[ $p != 0 ]] || continue
+        [[ $p != 0 && ${INITIAL_PORTS:-} != *" $p "* ]] || continue
         lines=$(ss -H -lntp "sport = :$p") || die "无法核对 TCP $p"
         [[ -n $lines ]] || continue
         case "$p" in 80|8443|8444) expected=nginx;; *) expected=xray;; esac
         if [[ $p == "$P_TLS" && $lines == *'"nginx"'* ]]; then
-            tls_proxy_layout "$CONF" "$SITE" "$p" || restore_proxy_owner "$p" "${1:-0}" || die "端口 $p 非当前受管站点，拒绝接管"
+            tls_proxy_layout "$CONF" "$SITE" "$p" || die "端口 $p 非当前受管站点，拒绝接管"
             expected=nginx
             if ! tls_proxy_layout "$STAGE/config" "$STAGE/site.conf" "$p"; then handover=1; fi
         elif [[ $p == "$P_TLS" && $lines == *'"xray"'* ]] &&

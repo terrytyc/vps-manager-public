@@ -99,18 +99,17 @@ def main(action, mode='full'):
         return
     else:
         import yaml
+        check(action == 'agh')
         config = yaml.safe_load(sys.stdin)
-        if action == 'hash':
-            users = config['users']
-            check(isinstance(users, list) and len(users) == 1 and users[0]['name'] == 'root')
-            digest = users[0]['password']
-            check(re.fullmatch(r'\$2[aby]\$12\$[./A-Za-z0-9]{53}', digest))
-            print(digest)
-            return
+        users = config['users']
+        check(isinstance(users, list) and len(users) == 1 and users[0]['name'] == 'root')
+        digest = users[0]['password']
+        check(re.fullmatch(r'\$2[aby]\$12\$[./A-Za-z0-9]{53}', digest))
         dns = config['dns']
-        check(action == 'agh' and not dns.get('upstream_dns_file'))
-        data = {key: dns[key] for key in AGH_KEYS}
-        check_adguard(data, mode)
+        check(not dns.get('upstream_dns_file'))
+        servers = {key: dns[key] for key in AGH_KEYS}
+        check_adguard(servers, mode)
+        data = {'agh_password_hash': digest, 'adguard_dns': servers}
     print(json.dumps(data, separators=(',', ':')))
 
 
@@ -120,6 +119,6 @@ except Exception:
     # A parser exception can contain a password or a URL. Do not print the input.
     if sys.argv[1] == 'xray':
         sys.exit('xray_dns 无效。请核对 DNS 地址、分流字段，并保留至少一个启用的通用 DNS。')
-    if sys.argv[1] == 'hash':
-        sys.exit('请检查 AdGuard Home 单个 root 账号及受支持的密码摘要。')
+    if sys.argv[1] == 'agh':
+        sys.exit('请检查 AdGuard Home 单个 root 账号、密码摘要及 DNS 设置。暂不支持外部上游文件。')
     sys.exit('adguard_dns 无效。请核对上游、引导和备用 DNS。暂不支持外部上游文件。')

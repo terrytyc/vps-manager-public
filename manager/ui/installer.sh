@@ -147,24 +147,20 @@ install_end_preview() {
         hash -r
     fi
 }
+# 直接填写当前菜单的组件选择，轻量安装不需要这份清单。
 install_read_components() {
-    local revision='' model=none
-    local -a found=(0 0 0 0 0 0)
-    if [[ -x $XRAY ]]; then found[1]=1; fi
-    if command -v nginx >/dev/null; then found[2]=1; fi
-    if [[ -x $ACME ]]; then found[3]=1; fi
-    if [[ -x $AGH_BIN ]]; then found[4]=1; fi
+    available=(0 0 0 0 0 0)
+    ownership=none
+    if [[ -x $XRAY ]]; then available[1]=1; fi
+    if command -v nginx >/dev/null; then available[2]=1; fi
+    if [[ -x $ACME ]]; then available[3]=1; fi
+    if [[ -x $AGH_BIN ]]; then available[4]=1; fi
     if bark_exists; then
-        found[5]=1
-        if bark_managed; then
-            model=managed
-            revision=$(bark_revision) || die '无法核对 Bark 服务和程序，未修改组件'
-            [[ -n $revision ]] || die '未读到 Bark 状态，未修改组件'
-        else model=external; fi
+        available[5]=1
+        if bark_managed; then ownership=managed; else ownership=external; fi
     fi
-    printf '%s %s %s\n' "${found[*]}" "$model" "${revision:--}"
 }
-# 在预览和取得管理锁后各检查一次。新机可能尚未安装 ss，程序安装前仍会再次检查监听。
+# 预览新建 Bark 的端口与数据目录。
 install_bark_ready() {
     local listeners
     bark_guard_install || { ui_warn 'Bark 同名程序、服务或路径异常，无法安装。'; return 1; }
@@ -180,9 +176,10 @@ install_bark_ready() {
 }
 # 切换来源只替换本次草稿。取消或校验失败时可继续使用原草稿。
 install_profile() {
-    local UI_FOCUS='' op file field n policy
+    local UI_FOCUS=2 op file field n policy
+    if ((has_saved || INITIAL_READY)); then UI_FOCUS=1; fi
     local -a names=("${FIELDS[@]}" DNS_JSON LAST_P_VIS LAST_P_REAL LAST_P_TLS MODE SERVER_IP LIGHT_AGH
-                    TLS_WAS_DISABLED INITIAL_READY INITIAL_TARGET_FILE INSTALL_AGH_HASH INSTALL_AGH_PASSWORD
+                    TLS_WAS_DISABLED INITIAL_READY INITIAL_PORTS INITIAL_TARGET_FILE INSTALL_AGH_HASH INSTALL_AGH_PASSWORD
                     INSTALL_BARK_TOKEN INSTALL_BARK_ENABLED "${INITIAL_SECTIONS[@]}") saved=()
     for field in "${names[@]}"; do saved+=("${!field-}"); done
     while :; do
@@ -192,7 +189,7 @@ install_profile() {
         if ((has_saved)); then
             ui_row '已有部署' '更换来源会替换代理草稿，保留现有账号、通知和维护计划'
         fi
-        ui_options 1 '读取配置文件（JSON）' 2 '随机生成身份与密钥'
+        ui_options 1 '读取配置文件（JSON）' 2 '随机生成身份、密钥、端口和路径'
         ui_options 3 '手工输入配置'
         if ((has_saved || INITIAL_READY)); then ui_options 4 '编辑当前草稿（含 DNS）'; fi
         if ((has_saved)); then ui_options 5 '保留当前配置'
@@ -229,9 +226,9 @@ install_profile() {
                 fi ;;
             4) if ((has_saved || INITIAL_READY)); then install_editor; return 0; fi; continue ;;
             5)
-                if ((has_saved)); then defaults; load_config; config_policy=保留当前配置; return 0; fi
+                if ((has_saved)); then reset_profile; load_config; config_policy=保留当前配置; return 0; fi
                 if ((INITIAL_READY)) && [[ -n ${retained_policy:-} ]]; then
-                    defaults
+                    reset_profile
                     config_policy=$retained_policy
                     return 0
                 fi
@@ -335,12 +332,12 @@ install_options_ui() {
 
 install_plan() {
     local entrance=$1 config_policy=未选择 resume_bark=0 has_saved=0 has_jobs=0 with_jobs=0 with_tuning=0 with_fw=0
-    local i op mark planned have disposition ownership observed status finished=0 retained_policy='' retained_apps=0 UI_FOCUS=''
+    local i op mark planned have disposition ownership status finished=0 retained_policy='' retained_apps=0 UI_FOCUS=''
     local -a UI_ITEMS=([0]=取消并返回 [9]=预览并确认)
     local -a programs=('' Xray Nginx acme.sh 'AdGuard Home' Bark) available=() plan_want=() replace=(0 0 0 0 0 0)
     if [[ -s $STATE_DIR/settings.json ]]; then
         config_policy=保留当前配置 has_saved=1
-    else defaults; fi
+    else reset_profile; fi
     # 旧版卸载后可能没有 xray.removed。无站点时按实际受管程序判断。
     if ((!has_saved)) && [[ ! -e $UNIT && ! -L $UNIT && ! -e $XRAY && ! -L $XRAY ]]; then
         if ! light_paths_clear; then
@@ -360,8 +357,7 @@ install_plan() {
         light_plan "$entrance"
         return
     fi
-    observed=$(install_read_components)
-    read -r _ 'available[1]' 'available[2]' 'available[3]' 'available[4]' 'available[5]' ownership _ <<<"$observed"
+    install_read_components
     if stack_plan_exists; then has_jobs=1; fi
     for i in {1..5}; do plan_want[i]=${available[i]}; done
     if [[ ${INITIAL_PLAN:-} == selected ]]; then
@@ -439,12 +435,12 @@ install_plan() {
 }
 # 此预览只读取线上状态。卸载和覆盖预检与实际执行共用检查逻辑。
 install_review() {
+    local handover=''
     local i confirmation='' setup=0 change=0 any_remove=0 any_replace=0 any_add=0 include_site=0
     local defer=0 new_acme=0 remove_site=0 bark_proxy=0 STAGE='' QUIET_REALITY=1
     local -a add=(0) drop=(0) remove_args=()
     finished=0
     ui_page '安装与重装 > 变更预览'
-    if [[ $(config_revision) != "$EDIT_REVISION" || $(install_read_components) != "$observed" ]]; then die '组件或配置已变化，请重新进入安装向导'; fi
     for i in {1..5}; do
         add[i]=$((plan_want[i] && !available[i]))
         drop[i]=$((available[i] && !plan_want[i]))
@@ -506,16 +502,15 @@ install_review() {
                 STAGE=$(mktemp -d "$WORK/review.XXXXXXXX")
                 render_all
                 describe_changes "$setup" 0 "$include_site"
-                install_candidate_check preview "$setup"
                 if jq -e '.xray=="restart"' "$STAGE/.plan.json" >/dev/null; then defer=1; fi
             else
-                install_candidate_check preview "$setup"
                 ui_row 站点域名 "$DOMAIN"
                 ui_row 独立端口 "Vision $(ui_port "$P_VIS")  REALITY $(ui_port "$P_REAL")  TLS $(ui_port "$P_TLS")"
                 ui_row 请求路径 "$REAL_PATH" "$TLS_PATH"
                 ui_row DNS "$DOMAIN_STRATEGY" '提交前将用 Xray 检查完整配置'
                 ui_row '准备环境' '确认后补齐缺少的依赖、程序和规则库'
             fi
+            install_candidate_check
         fi
         if ((plan_want[3])) && { ((setup || add[3])) || cert_setup_incomplete; }; then
             new_acme=1

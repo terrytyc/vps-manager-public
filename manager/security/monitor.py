@@ -126,7 +126,7 @@ def ready():
 def ingest(cfg, state, batch, now, answers, blocked_files, *, login_slots=1024):
     """Process a bounded batch, including successes on allowlisted addresses."""
     refresh(cfg, state, now, answers)
-    nets, _ = networks(cfg, state, now)
+    nets, _, _ = networks(cfg, state, now)
     prune(cfg, state, now, nets)
     for source in ("nginx", "custom"):
         rule = cfg["rules"][source]

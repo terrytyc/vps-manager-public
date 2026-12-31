@@ -8,7 +8,7 @@ cb_acme_candidate() (
     cb_storage unpack-cert "$1" "$scratch" "${@:2}" || exit 1
     if [[ ${2:-} == stack ]]; then
         stack_check_settings "$scratch$STATE_DIR/settings.json" || exit 1
-        read_state "$scratch$STATE_DIR/settings.json" || exit 1
+        [[ $MODE != light ]] || exit 1
         cb_check_site "$scratch$SITE" || exit 1
     else
         DOMAIN=$(<"$scratch$CERT_DIR/.acme/active") || exit 1
@@ -52,23 +52,20 @@ cb_engine() {
     cb_storage "$@" | while IFS= read -r row; do
         IFS=$'\t' read -r key point kind _ <<<"$row"
         if [[ $key == acme && $kind != skip ]] && ! cb_acme_candidate "$point" >/dev/null 2>&1; then
-            if [[ ${2:-} == menu ]]; then printf 'acme\t%s\tskip\t证书或续期文件不可用\n' "$point"
-            else log "  已跳过证书或续期文件不可用的备份 $point"; fi
+            printf 'acme\t%s\tskip\t证书或续期文件不可用\n' "$point"
             continue
         fi
         printf '%s\n' "$row"
     done
 }
 cb_storage() {
-    local cb_home detached=0 job_rule='' weekly_rule='' legacy_rule='' agh_unit='' agh_legacy=''
+    local cb_home detached=0 job_rule weekly_rule legacy_rule agh_unit='' agh_legacy=''
     cb_home=$(cb_root) || return 1
     if [[ $1 == apply ]] && cb_xray_removed "$cb_home"; then detached=1; fi
-    # 可恢复性和轮换使用与恢复预览相同的模板。独立的计划工具不加载站点模块。
-    if declare -F render_job_rotation >/dev/null; then
-        job_rule=$(render_job_rotation) || return 1
-        weekly_rule=$(render_job_rotation weekly) || return 1
-        legacy_rule=$(render_job_rotation legacy) || return 1
-    fi
+    # 可恢复性和轮换使用与恢复预览相同的模板。
+    job_rule=$(render_job_rotation) || return 1
+    weekly_rule=$(render_job_rotation weekly) || return 1
+    legacy_rule=$(render_job_rotation legacy) || return 1
     case $1 in
         preview|recheck|apply|seed|seed-retained)
             if [[ " $* " == *' agh '* ]]; then
@@ -122,6 +119,7 @@ cb_cli_restore() {
 }
 cb_policy() { cb_engine policy; }
 cb_policy_save() {
+    [[ $# == 2 && -n $2 ]] || die '缺少预期备份策略，请重新打开菜单'
     ui_report
     lock_manager
     local current
@@ -130,7 +128,7 @@ cb_policy_save() {
         die '策略已被修改，请重新打开菜单'
     if jq -e --argjson next "$1" '.==$next' <<<"$current" >/dev/null; then log '  自动备份策略无变化。'; return 0; fi
     cb_before edit system || die '修改策略前备份失败，设置未更改'
-    cb_engine policy-write "$1" "${2:-}" || die '策略未保存'
+    cb_engine policy-write "$1" "$2" || die '策略未保存'
     log '  已保存自动备份策略。'
 }
 cb_verify() {

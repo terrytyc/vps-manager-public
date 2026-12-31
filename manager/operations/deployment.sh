@@ -85,15 +85,14 @@ finish_redeployment() {
     fi
 }
 stack_apply() {
-    local how=$1 STAGE='' DAILY_DEFER=1 NEW_NGINX=0 FORCE_SERVICES=0 DEFER_FIREWALL=1
-    local upgrading=0 INITIAL_PLAN='' INITIAL_CHOICES=''
+    local handover=${handover:-} how=$1 STAGE='' DAILY_DEFER=1 NEW_NGINX=0 FORCE_SERVICES=0 DEFER_FIREWALL=1
+    local INITIAL_PLAN='' INITIAL_CHOICES=''
+    local steps=5 restore_mode=deploy cert_owner CONFIG_APPLY_EXTERNAL=0 CONFIG_FIREWALL=full
     # 模式切换已读取并核对旧参数，不能用磁盘上的旧模式覆盖即将发布的草稿。
     if [[ $how == upgrade ]]; then
         light_installed && ! is_light || die '部署模式已变化'
-        upgrading=1 how=selected
-    fi
-    local steps=5 restore_mode=deploy cert_owner CONFIG_APPLY_EXTERNAL=0 CONFIG_FIREWALL=full
-    if [[ $how == deploy || $how == restore ]]; then
+        steps=3 CONFIG_FIREWALL=existing
+    elif [[ $how == deploy || $how == restore ]]; then
         if [[ -e $STATE_DIR/settings.json || -L $STATE_DIR/settings.json ]]; then
             if ! command -v jq >/dev/null; then install_preview_jq; fi
             load_config
@@ -107,23 +106,21 @@ stack_apply() {
             return
         fi
     elif [[ $how == adopt ]] && light_installed; then die '轻量模式请使用菜单 1 → 1 → 4 升级'; fi
-    if [[ $how == deploy ]]; then
-        profile_security_preflight || return 1
-        if [[ -n ${INITIAL_AGH_DNS:-} && ! -e $AGH_CONF ]]; then profile_dns_validate || return 1; fi
-    fi
-    if [[ $how != selected ]]; then stack_flags 1 1 preflight; fi
+    if [[ $how == deploy && ${2:-} != edit ]]; then profile_security_preflight || return 1; fi
+    if [[ $how != upgrade ]]; then stack_flags 1 1 preflight; fi
     if [[ $how == restore ]]; then
         # 整机恢复使用自己的进度与重试记录，不能清掉另一次配置操作留下的记录。
         CONFIG_APPLY_EXTERNAL=1
         restore_mode=${2:-apps-only}
         case $restore_mode in apps-only|with-system) ;; *) die '无效的恢复范围' ;; esac
     fi
-    if [[ $how != adopt ]] && { [[ ! -e $STATE_DIR/settings.json ]] || command -v jq >/dev/null; }; then
+    if [[ $how != adopt ]]; then
         if [[ $how == restore && ! -s $STATE_DIR/settings.json ]]; then die '恢复缺少管理参数，不使用初装配置'; fi
-        if ((!upgrading)); then load_config; fi
         validate_settings fields
-        if [[ $how == deploy && ! -s $STATE_DIR/settings.json ]]; then check_domain_change; fi
-        install_candidate_check preview 1
+        if [[ -z $handover ]]; then
+            check_domain_change
+            install_candidate_check
+        fi
     fi
     if [[ $how == deploy || $how == adopt ]]; then
         stack_plan_exists verify || :  # 无计划可新建，已有计划必须与任务一致。
@@ -132,7 +129,6 @@ stack_apply() {
         cb_before_setup "${cb_parts[@]}" || die '整机部署前备份失败，未提交'
         local CB_SKIP=1
     fi
-    if [[ $how == selected ]]; then steps=3; fi
     stack_pin
     if [[ $how == adopt ]]; then
         require_v2
@@ -147,12 +143,7 @@ stack_apply() {
     if ! command -v nginx >/dev/null && ! systemctl is-active --quiet nginx; then NEW_NGINX=1; fi
     log "1/$steps  准备基础程序与规则库"
     install_end_preview
-    if [[ -e $STATE_DIR/settings.json ]] && ! command -v jq >/dev/null; then dependencies; fi
-    if ((!upgrading)); then load_config; fi
-    validate_settings fields
     bootstrap
-    if ((!upgrading)); then load_config; fi
-    validate_settings
     ensure_service_account
     if [[ $how == restore ]]; then
         # 先校验部署证书与真实续期域名。恢复不能静默重新签发。
@@ -166,7 +157,6 @@ stack_apply() {
         chgrp -R xray "$CONF"; chmod 750 "$CONF"; chmod 640 "$CONF"/*
     fi
     log "2/$steps  配置代理与站点"
-    check_domain_change
     prepare_web
     STAGE=$(mktemp -d "$WORK/deploy.XXXXXXXX")
     render_all
@@ -174,24 +164,22 @@ stack_apply() {
     if [[ $how == restore ]]; then
         # 归档未安装 Bark 时，不推断需要公开的反向代理。
         if ! bark_site_removed && { [[ ! -f $STATE_DIR/stack.json ]] || jq -e '.bark == true' "$STATE_DIR/stack.json" >/dev/null; }; then stage_bark; fi
-    elif [[ $how != selected || ${3:-0} == 1 ]]; then stage_bark; fi
-    check_ports_before_install 1
-    if [[ $how == selected && ${2:-0} != 1 ]]; then CONFIG_FIREWALL=existing; fi
-    if [[ $restore_mode != apps-only && ( $how != selected || ${2:-0} == 1 ) ]]; then firewall_sync full initial; fi
+    elif [[ $how != upgrade || ${2:-0} == 1 ]]; then stage_bark; fi
+    if [[ $how != upgrade && $restore_mode != apps-only ]]; then firewall_sync full initial; fi
     # 组建整机期间，首次和最终校验之间不重复修改防火墙。
     if [[ $how == deploy ]]; then initial_checkpoint full; fi
     commit_config 1
     ensure_log_links
     log "3/$steps  校验证书、续期记录和交付路径"
     # 轻量安装通常只放行了代理端口。HTTP-01 首次验证需要新站点的 80 端口。
-    if ((upgrading)); then firewall_sync existing; fi
+    if [[ $how == upgrade ]]; then firewall_sync existing; fi
     if [[ $how == restore ]]; then
         cert_record_matches "$cert_owner" "$CERT_DIR/fullchain.crt" || die '恢复证书与 ACME 记录不符，未发起签发'
+        cert_ready || die '证书未就绪，停止后续部署'
     else
         issue_cert
     fi
-    cert_ready || die '证书未就绪，停止后续部署'
-    if [[ $how == selected ]]; then
+    if [[ $how == upgrade ]]; then
         firewall_sync "$CONFIG_FIREWALL"
         config_apply_finish "$CONFIG_FIREWALL"
         finish_redeployment
@@ -223,17 +211,16 @@ stack_deploy() (
     fi
     if [[ ${2:-} == edit ]]; then lock_edit; else lock_manager; fi
     if [[ ${1:-deploy} == deploy ]]; then trap 'if (( $? != 0 )); then config_apply_hint; fi' EXIT; fi
-    stack_apply "${1:-deploy}"
+    stack_apply "${1:-deploy}" "${2:-}"
 )
 stack_wizard() {
-    local config_policy=保留现有配置 has_saved=0 INITIAL_PLAN='' INITIAL_CHOICES=''
+    local handover='' config_policy=保留现有配置 has_saved=0 INITIAL_PLAN='' INITIAL_CHOICES=''
     begin_edit
     if [[ -s $STATE_DIR/settings.json ]]; then
         if ! command -v jq >/dev/null; then install_preview_jq; fi
         has_saved=1
     else
         load_config preflight
-        defaults
         choose_mode || return 0
         install_profile
         if ((!INITIAL_READY)); then return 0; fi
@@ -247,7 +234,7 @@ stack_wizard() {
     if is_light; then light_plan quick; return; fi
     check_domain_change
     validate_settings fields
-    STAGE='' install_candidate_check preview 1
+    STAGE='' install_candidate_check
     ui_page '一键部署 > 确认范围'
     ui_row '参数' "$config_policy" "$DOMAIN"
     if ((!has_saved || INITIAL_READY)); then
@@ -284,6 +271,11 @@ stack_plan_exists() {
 stack_manage() {
     local key=$1
     case $key in
+        bark-1) [[ -f $BARK_SITE ]] || die '未配置 Bark 站点'; cat -- "$BARK_SITE"; return ;;
+        bark-2)
+            if [[ -e $BARK_SITE || -L $BARK_SITE ]] && ! managed_bark; then ui_feedback '已保留自定义 Bark 站点。'; return 0; fi
+            ui_action_confirm '同步 Bark 站点和已启用的 UFW 规则？站点变化时仅重载 Nginx。' || return 0
+            lock_manager; sync_bark ;;
         bark-3) bark_status; return ;;
         bark-4) ui_action_confirm '安装或修复 Bark？首次安装会同步反代，修复仅处理后端，保留注册数据。' || return 0
             lock_manager
@@ -292,11 +284,11 @@ stack_manage() {
             bark_repair
             stack_flags 0 1
             log '已保留维护开关，补装后请在 5 → 3 → 8 核对 Bark 自动更新。' ;;
-        bark-5) ui_action_confirm '检查 Bark 新版本？仅更新时重启正在运行的服务。' || return 0; lock_manager; bark_update ;;
-        bark-6) ui_action_confirm '启动 Bark 并同步受管防火墙规则？' n || return 0
+        bark-5) ui_action_confirm '启动 Bark 并同步受管防火墙规则？' n || return 0
             lock_manager; bark_start ;;
-        bark-7) ui_action_confirm '临时停止 Bark？定时推送将暂停，保留开机启动设置和受管放行规则。' || return 0; lock_manager; bark_stop ;;
-        bark-8) ui_action_confirm '重启 Bark？' || return 0; lock_manager; bark_restart ;;
+        bark-6) ui_action_confirm '临时停止 Bark？定时推送将暂停，保留开机启动设置和受管放行规则。' || return 0; lock_manager; bark_stop ;;
+        bark-7) ui_action_confirm '重启 Bark？' || return 0; lock_manager; bark_restart ;;
+        bark-8) ui_action_confirm '检查 Bark 新版本？仅更新时重启正在运行的服务。' || return 0; lock_manager; bark_update ;;
         fw-1) LC_ALL=C ufw status verbose; return ;;
         fw-2) ui_action_confirm '启用并同步 UFW？标记现有标准双栈 TCP 放行规则，保留自定义规则，优先保护 SSH。' || return 0
             lock_manager; firewall_sync full; return ;;

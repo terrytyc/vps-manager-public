@@ -23,9 +23,9 @@ diagnose_item() {
 }
 diagnose_jobs() {
     daily_verify show || die '维护任务核对失败'
+    if [[ ! -s $CERT_DIR/.acme/active ]] || light_installed; then return 0; fi
     daily_load || return 1
-    if declare -F light_installed >/dev/null && light_installed; then return 0; fi
-    if [[ -s $CERT_DIR/.acme/active && $DAILY_ACME == false ]]; then log '提示 自动续期已关闭，请手动维护证书'; fi
+    if [[ $DAILY_ACME == false ]]; then log '提示 自动续期已关闭，请手动维护证书'; fi
 }
 diagnose_inbounds() {
     health
@@ -48,7 +48,7 @@ diagnose_retained_tls() {
 }
 panel_diagnose() {
     local FAILED_CHECKS=0 bark_probe=bark_diagnose light=0
-    if declare -F light_installed >/dev/null && light_installed; then light=1; fi
+    if light_installed; then light=1; fi
     ui_title '服务状态与诊断'
     if config_apply_pending; then
         config_apply_hint

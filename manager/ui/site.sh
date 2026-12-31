@@ -13,7 +13,7 @@ website_ui() {
                 '查看服务状态' '校验配置' '平滑重载' '替换站点首页' ;;
             2) ui_run cert_action domain ;;
             3) ui_result -t '站点管理 > 证书信息' cert_action info ;;
-            4) ui_actions '站点管理 > ACME 管理' site_acme_action acme \
+            4) ui_actions '站点管理 > ACME 管理' cert_action acme \
                 '复用或申请 EC-384 证书' '重试证书部署回调' '续期与证书诊断' ;;
             5) ui_run updates_bark_ui ;;
             0) return 0 ;;
@@ -31,7 +31,7 @@ website_nginx_action() {
             ui_row 'Nginx' "$(service_badge nginx)" "$version"
             ui_row '开机启动' "$autostart" ;;
         nginx-2) lock_manager read; nginx_check; log 'Nginx 配置校验通过。' ;;
-        nginx-3) service_action control-2 ;;
+        nginx-3) if ui_action_confirm '仅平滑重载 Nginx？'; then lock_manager; nginx_check; systemctl reload nginx; log "Nginx 已平滑重载"; fi ;;
         nginx-4) web_menu ;;
         *) die '无效 Nginx 操作' ;;
     esac
@@ -60,9 +60,9 @@ updates_manual_ui() {
                    else ui_feedback '已取消更新。'; fi ;;
             4) if ((!agh)); then ui_warn '无效选项'
                elif ((light)) && ! light_agh_check; then ui_warn '请先核对本机 DNS 配置。'
-               else ui_run agh_action agh-3; fi ;;
-            5) if ((!light)); then ui_run cert_action bark-5; else ui_warn '无效选项'; fi ;;
-            6) if ((!light)); then ui_run cert_action acme-2; else ui_warn '无效选项'; fi ;;
+               else ui_run agh_action update; fi ;;
+            5) if ((!light)); then ui_run stack_manage bark-8; else ui_warn '无效选项'; fi ;;
+            6) if ((!light)); then ui_run cert_action acme-renew; else ui_warn '无效选项'; fi ;;
             7) if yesno '升级系统软件包，可能重启整机并中断连接，继续？' n; then ui_run batch_run os menu
                else ui_feedback '已取消系统更新。'; fi ;;
             0) return 0 ;;
@@ -78,7 +78,7 @@ bark_brief_collect() {
         missing|absent|unmanaged|unknown) ;;
         *)
             ver=$(bark_version 2>/dev/null) || ver=''
-            if [[ $state == active ]] && ! bark_health brief "$ver" 2>/dev/null; then state=unhealthy; fi ;;
+            if [[ $state == active ]] && ! bark_health "$ver" 1 2>/dev/null; then state=unhealthy; fi ;;
     esac
     OVERVIEW[bark_state]=${state:-unknown}
     OVERVIEW[bark_version]=$ver
@@ -118,11 +118,9 @@ updates_bark_ui() {
         ui_options 0 '返回上一级'
         ui_choice op
         case $op in
-            1) ui_result -t 'Bark > 反向代理配置' cert_action bark-1 ;;
-            3) ui_result -t 'Bark > 后端状态' cert_action bark-3 ;;
-            2|4) ui_run cert_action "bark-$op" ;;
-            [5-7]) ui_run cert_action "bark-$((op+1))" ;;
-            8) ui_run cert_action bark-5 ;;
+            1) ui_result -t 'Bark > 反向代理配置' stack_manage bark-1 ;;
+            3) ui_result -t 'Bark > 后端状态' stack_manage bark-3 ;;
+            2|[4-8]) ui_run stack_manage "bark-$op" ;;
             0) return 0 ;;
             *) ui_warn '无效选项' ;;
         esac

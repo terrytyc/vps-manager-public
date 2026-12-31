@@ -1,11 +1,3 @@
-agh_admin_control() {
-    case $1 in
-        service-1) agh_action agh-4 ;;
-        service-2) agh_action agh-6 ;;
-        service-3) agh_action agh-5 ;;
-        *) die '无效的 AdGuard Home 服务操作' ;;
-    esac
-}
 agh_admin_show() {
     local op=$1 bin=$AGH_BIN label value target='' autostart=未启用 state
     if [[ ! -x $bin ]]; then
@@ -23,9 +15,9 @@ agh_admin_show() {
                 else ui_warn '进程身份或路径与受管单元不符，请检查 --audit。'; fi
             fi
             agh_show_version "$bin"
-            agh_admin_data summary | while IFS=$'\t' read -r label value; do ui_row "$label" "$value"; done
-            printf '\n'
-            agh_admin_data panel | while IFS=$'\t' read -r label value; do ui_row "$label" "$value"; done
+            agh_admin_data panel | while IFS=$'\t' read -r label value; do
+                if [[ -n $label ]]; then ui_row "$label" "$value"; else printf '\n'; fi
+            done
             if [[ $state == paused ]]; then ui_row '恢复运行' '可通过 3 → 5 启动。'
             elif [[ $state != active ]]; then ui_warn '服务未运行，可通过 3 → 5 启动。'; fi
             log '请通过 HTTPS 或 SSH 隧道登录。可在 3 → 4 查看账号或重置密码。' ;;
@@ -78,7 +70,7 @@ dns_admin_ui() {
             2) ui_run agh_admin_show "$op" ;;
             6) ui_run agh_settings_ui ;;
             7) ui_run agh_filter_ui ;;
-            5) ui_actions 'DNS 管理 > 服务控制' agh_admin_control service '启动 AdGuard Home' '停止 AdGuard Home' '重启 AdGuard Home' ;;
+            5) ui_actions 'DNS 管理 > 服务控制' agh_action service '启动 AdGuard Home' '停止 AdGuard Home' '重启 AdGuard Home' ;;
             0) return 0 ;;
             *) ui_warn '无效选项' ;;
         esac

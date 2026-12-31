@@ -20,8 +20,8 @@ agh_edit_begin() {
 agh_edit_python() {
     cat <<'PY'
 @@file tools/agh_edit_python.py
+@@file tools/agh_filter_python.py
 PY
-    if declare -F agh_filter_python >/dev/null; then agh_filter_python; fi
     agh_settings_python
     cat <<'PY'
 @@file tools/agh_edit_python_part2.py
@@ -292,10 +292,4 @@ agh_settings_ui() {
             *) ui_warn '无效选项' ;;
         esac
     done
-}
-# 订阅编辑复用 AdGuard Home 配置事务。仅操作 filters 的远程条目。
-agh_filter_python() {
-    cat <<'PY'
-@@file tools/agh_filter_python.py
-PY
 }

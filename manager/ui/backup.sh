@@ -392,7 +392,7 @@ cb_ui_mix() {
     pending=$(cb_engine pending-mix) || die '无法读取上次恢复记录。'
     if [[ $pending ]]; then cb_ui_mix_resume "$pending"; return; fi
     if [[ -t 0 && -t 1 ]]; then ui_screen; printf '  正在校验组件备份，请稍候…\n'; fi
-    listing=$(cb_engine choices menu) || die '无法校验组件备份。'
+    listing=$(cb_engine choices) || die '无法校验组件备份。'
     if [[ ! $listing ]]; then ui_warn '暂无通过校验的组件备份。'; ui_pause; return 0; fi
     while IFS=$'\t' read -r key id reason part; do
         if [[ $key == manifest && $reason == skip ]]; then

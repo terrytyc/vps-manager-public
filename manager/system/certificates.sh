@@ -84,7 +84,7 @@ cert_access_change() (
 ensure_xray_cert_access() { cert_access_change xray; }
 agh_ensure_cert_access() { cert_access_change agh; }
 agh_release_cert_access() {
-    if declare -F light_installed >/dev/null && light_installed; then return 0; fi
+    if light_installed; then return 0; fi
     [[ -e $CERT_DIR/private.key ]] || return 0
     cert_access_change revoke-agh
 }

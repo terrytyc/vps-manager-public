@@ -181,10 +181,10 @@ bark_listener() {
         END{exit !(NR==1 && user && service)}' <<<"$listeners"
 }
 bark_health() {
-    local tag limit=3
-    if [[ ${1:-} == brief ]]; then
-        # 概览已确认 active 并读取版本，刷新菜单时限制本机请求的等待时间。
-        tag=${2:-} limit=1
+    local tag limit=${2:-3}
+    if (($#)); then
+        # 概览和详情已确认 active 并读取版本，按同一版本核对运行中的后端。
+        tag=$1
         [[ -n $tag ]] && bark_listener || return 1
     else
         bark_running && bark_listener || return 1
@@ -243,16 +243,16 @@ bark_status() {
         absent) ui_row Bark '未安装'; return 0 ;;
         unmanaged) ui_row Bark '同名程序或服务不受管'; return 0 ;;
     esac
-    tag=$(bark_version) || tag=未知
+    tag=$(bark_version) || tag=''
     if service_autostart_enabled "$BARK_SERVICE"; then enabled=开启; fi
-    if [[ $state == paused ]]; then ui_row Bark '临时停止' "$tag"
-    else ui_row Bark "$(service_badge "$BARK_SERVICE" "$state")" "$tag"; fi
+    if [[ $state == paused ]]; then ui_row Bark '临时停止' "${tag:-未知}"
+    else ui_row Bark "$(service_badge "$BARK_SERVICE" "$state")" "${tag:-未知}"; fi
     ui_row 开机启动 "$enabled"
     ui_row 服务单元 "$BARK_UNIT"
     ui_row 程序 "$BARK_BIN"
     ui_row 数据目录 "$BARK_DATA"
     if [[ $state == paused ]]; then ui_row 健康检查 '已跳过'
-    elif bark_health; then ui_row 健康检查 '正常' '127.0.0.1:8111'
+    elif [[ $state == active ]] && bark_health "$tag"; then ui_row 健康检查 '正常' '127.0.0.1:8111'
     else ui_row 健康检查 '未通过'; fi
 }
 bark_apply() (

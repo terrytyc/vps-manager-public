@@ -592,7 +592,7 @@ def scope_error(d,c):
             if os.path.lexists(root/files[c][0]):return '备份缺少维护计划'
         elif files[c][0] not in x['roots']:return '缺少维护计划设置'
     return ''
-def selectable(d,combined=False,menu=False):
+def selectable(d,combined=False):
     for c in choose(d['parts']):
         if combined and c=='system' and not d['parts'][c]['roots']:continue
         reason=scope_error(d,c)
@@ -601,21 +601,19 @@ def selectable(d,combined=False,menu=False):
             except InvalidPlan as e:reason=str(e)
             except (OSError,Invalid):reason='压缩包损坏'
         if reason:
-            if menu:
+            if combined:
                 print(c,d['id'],'skip',reason,sep='\t')
                 continue
-            if reason==retained_reason or (combined and needs_unit(d,c)):continue
+            if reason==retained_reason:continue
             print('  已跳过 '+names[c]+' '+d['id']+'（'+reason+'）',file=sys.stderr)
         else:yield c
-def choices(menu):
-    for d in listing(menu):
+def choices():
+    for d in listing(menu=True):
         i=d['id']
         if os.path.lexists(restore_record(i)):
-            if menu:
-                for c in choose(d['parts']):print(c,i,'skip','单点恢复未完成',sep='\t')
-            else:print('  跳过尚未完成恢复的备份 '+i,file=sys.stderr)
+            for c in choose(d['parts']):print(c,i,'skip','单点恢复未完成',sep='\t')
             continue
-        for c in selectable(d,True,menu):
+        for c in selectable(d,combined=True):
             x=d['parts'][c]
             print(c,i,d['kind'],x.get('partial',x.get('mode','full')),sep='\t')
 def restore_scope(d,cs):
@@ -993,7 +991,7 @@ def main():
         residual=[k for k in state if state[k]]
         if residual:capture('manual','卸载后保留数据',args[0],residual,True)
         else:print('empty')
-    elif op=='choices':choices(args==['menu'])
+    elif op=='choices':choices()
     elif op=='pending-mix':print(pending_mix())
     elif op in ('mix-state','abandon-mix'):
         spec=pending_mix()
@@ -1005,8 +1003,9 @@ def main():
             p.unlink()
     elif op=='policy':print(jsonstr(read_policy()))
     elif op=='policy-write':
+        need(len(args)==2 and args[1],'缺少预期备份策略，请重新打开菜单')
         new,old=args
-        need(not old or json.loads(old)==read_policy(),'策略已被修改，请重新打开菜单')
+        need(check_policy(json.loads(old))==read_policy(),'策略已被修改，请重新打开菜单')
         atom(policy,check_policy(json.loads(new)))
     elif op=='select':
         kind,*cs=args

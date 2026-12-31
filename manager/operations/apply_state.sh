@@ -90,7 +90,7 @@ config_apply_finish() {
 # 首页、自检和维护任务都可能尚未加载域名，只依据已保存的参数判断首签状态。
 config_apply_status() {
     local steps DOMAIN next light=0
-    if declare -F light_installed >/dev/null && light_installed; then light=1; fi
+    if light_installed; then light=1; fi
     steps=$(config_apply_summary) || steps='记录异常'
     if [[ ! -s $STATE_DIR/settings.json || ! -x $XRAY || ( $light == 0 && ! -f $NG_MAIN ) ]] || xray_intentionally_absent; then
         next='请到 1 → 1 补齐安装'

@@ -16,22 +16,27 @@ EOF
 @@file templates/render_job_rotation.conf
 EOF
 }
-job_rotation_managed() {
+job_rotation_version() {
     local version
-    [[ -f $1 && ! -L $1 ]] || return 1
+    [[ ! -L $1 ]] || return 1
+    if [[ ! -e $1 ]]; then echo missing; return 0; fi
+    [[ -f $1 ]] || return 1
     for version in current weekly legacy; do
-        if render_job_rotation "$version" | cmp -s - "$1"; then return 0; fi
+        if render_job_rotation "$version" | cmp -s - "$1"; then echo "$version"; return 0; fi
     done
-    return 1
+    echo custom
 }
 
 # Debian 13 每日触发一次。只读当前文件元数据，刚越过阈值的文件允许等到下一轮。
 job_rotation_status() {
-    local rule=${ROTATE%/*}/xray_manager_jobs file name meta bytes modified last now triggered
-    local queued=0 total=0 when='尚无触发记录'
+    local rule=${ROTATE%/*}/xray_manager_jobs
     if [[ ! -f $rule || -L $rule ]] || ! cmp -s "$rule" <(render_job_rotation); then
         echo '维护日志轮转缺失或与标准规则不一致，请核对后修复。'; return 1
     fi
+    job_rotation_runtime
+}
+job_rotation_runtime() {
+    local file name meta bytes modified last now triggered queued=0 total=0 when='尚无触发记录'
     if ! systemctl is-active --quiet logrotate.timer || ! service_autostart_enabled logrotate.timer; then
         echo 'logrotate.timer 未运行或未设置持久自启。'; return 1
     fi

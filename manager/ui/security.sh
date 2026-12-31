@@ -53,7 +53,7 @@ guard_revision() {
 }
 # 预览时不加锁。确认后复核配置和目标动作，只备份实际持久化的系统设置。
 guard_commit() {
-    local expected=$1 now result have_lock=1 kind=write
+    local expected=$1 now have_lock=1 kind=write
     shift
     case $1 in
         off|unban|unban-all) kind=urgent; lock_manager urgent defer || have_lock=0 ;;
@@ -62,14 +62,8 @@ guard_commit() {
     now=$(guard_snapshot) || return 1
     [[ $(guard_revision "$now" "$@") == "$expected" ]] ||
         die '防护策略或封禁记录已变化，请重新预览。'
-    result=$(guard_call preview "$@") || return 1
-    case $result in
-        same) ui_feedback '防护设置无变化。'; return 0 ;;
-        change) ;;
-        *) die '防护操作预检失败。' ;;
-    esac
     ui_report
-    if declare -F overview_note_action >/dev/null; then overview_note_action "$kind"; fi
+    overview_note_action "$kind"
     if ((have_lock)); then guard_before "$now" "$@" || return 1
     else
         ui_warn '管理锁不可用，跳过备份，仅执行本次紧急停用或解封。'

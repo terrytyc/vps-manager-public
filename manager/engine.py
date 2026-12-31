@@ -15,11 +15,6 @@ def main(args):
     if command == "report":
         from core.result import render
         return render()
-    if command == "contract":
-        from core.models import COMPONENTS
-        import json,dataclasses
-        print(json.dumps(list(map(dataclasses.asdict, COMPONENTS)),ensure_ascii=False))
-        return 0
     return 2
 
 def run():

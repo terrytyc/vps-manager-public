@@ -42,10 +42,7 @@ edit_identity() {
 }
 # 三种入口共用同一套操作。443 始终启用，独立端口为 0 才停用。
 edit_transport() {
-    local port=$1 default_port=$2 protocol=$3 op=$4 selected='' saved=LAST_$1
-    begin_edit
-    require_v2
-    [[ ${!port} == "$5" ]] || { ui_feedback '独立端口已被其他操作修改，请重新选择。'; return 0; }
+    local port=$1 protocol=$2 op=$3 selected='' saved=LAST_$1
     case $op in
         port)
             if [[ ${!port} == 0 ]]; then ui_feedback '独立入口已停用，请选择启用独立入口。'; return 0; fi
@@ -58,7 +55,12 @@ edit_transport() {
             printf -v "$port" '%s' "$selected" ;;
         toggle)
             if [[ ${!port} == 0 ]]; then
-                selected=${!saved:-$default_port}
+                selected=${!saved:-}
+                if [[ -z $selected ]]; then
+                    printf -v "$port" ''
+                    random_ports
+                    selected=${!port}
+                fi
                 ask selected "$protocol 启用端口"
                 if [[ ! $selected =~ ^[1-9][0-9]{0,4}$ || $selected -gt 65535 ]]; then
                     ui_feedback '独立端口须为 1 至 65535，入口仍停用。'; return 0
@@ -79,14 +81,16 @@ edit_transport() {
 }
 transport_ui() {
     local UI_FOCUS=''
-    local protocol port default_port op action toggle
+    local protocol port op action toggle
     case $1 in
-        2) protocol='REALITY + Vision'; port=P_VIS; default_port=7777 ;;
-        3) protocol='REALITY + XHTTP'; port=P_REAL; default_port=6666 ;;
-        4) protocol='TLS + XHTTP'; port=P_TLS; default_port=5555 ;;
+        1) protocol='REALITY + Vision'; port=P_VIS ;;
+        2) protocol='REALITY + XHTTP'; port=P_REAL ;;
+        3) protocol='TLS + XHTTP'; port=P_TLS ;;
         *) die '无效协议' ;;
     esac
     while :; do
+        # 编辑子进程直接使用本轮菜单显示的配置，写入仍由 lock_edit 负责。
+        begin_edit
         require_v2
         ui_page "Xray 配置 > $protocol"
         if is_light; then
@@ -112,7 +116,7 @@ transport_ui() {
             P_REAL:3|P_TLS:3) action=path ;;
             *) ui_warn '无效选项'; continue ;;
         esac
-        ui_run edit_transport "$port" "$default_port" "$protocol" "$action" "${!port}"
+        ui_run edit_transport "$port" "$protocol" "$action"
     done
 }
 # 末级菜单只接收脚本内的操作名和标签。等待下一次选择时不持有操作锁。
@@ -164,22 +168,23 @@ xray_compare() (
 )
 xray_config_ui() {
     local UI_FOCUS=''
-    local op
+    local op light=0
+    if light_installed; then light=1; fi
     while :; do
         ui_page 'Xray 管理 > 修改配置'
         ui_options 1 'REALITY + Vision' 2 'REALITY + XHTTP'
-        if ! light_installed; then ui_options 3 'TLS + XHTTP'; fi
+        if ((!light)); then ui_options 3 'TLS + XHTTP'; fi
         ui_options 4 '身份与密钥'
         ui_options 5 'DNS 分流与出站策略'
-        if light_installed; then ui_options 6 '服务器 IP' 7 'REALITY 目标'; fi
+        if ((light)); then ui_options 6 '服务器 IP' 7 'REALITY 目标'; fi
         ui_options 0 '返回上一级'
         ui_choice op
         case $op in
-            [1-3]) ui_run transport_ui "$((op+1))" ;;
+            [1-3]) ui_run transport_ui "$op" ;;
             4) ui_actions 'Xray 配置 > 身份与密钥' edit_identity reality 'REALITY 密钥对' 'ShortID' 'UUID / 自定义 ID' ;;
             5) ui_run edit_dns ;;
-            6) if light_installed; then ui_run light_edit_endpoint ip; fi ;;
-            7) if light_installed; then ui_run light_edit_endpoint target; fi ;;
+            6) if ((light)); then ui_run light_edit_endpoint ip; fi ;;
+            7) if ((light)); then ui_run light_edit_endpoint target; fi ;;
             0) return 0 ;;
             *) ui_warn '无效选项' ;;
         esac
@@ -223,7 +228,7 @@ nodes_ui() {
             2) ui_run clients ;;
             3) ui_run xray_config_ui ;;
             4) ui_result xray_selfcheck ;;
-            5) ui_run service_action control-1 ;;
+            5) ui_run service_action xray-restart ;;
             0) return 0 ;; *) ui_warn '无效选项' ;;
         esac
     done

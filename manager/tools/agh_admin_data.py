@@ -64,15 +64,6 @@ https=port(values.get('tls:port_https','')) if tls else ''
 bind,_,http=values.get('http:address','').rpartition(':')
 bind=ip(bind.strip('[]'))
 http=port(http)
-if mode=='panel':
-    if https and server:
-        row('管理面板',f'https://{server}:{https}/')
-    if http and bind:
-        connect='127.0.0.1' if bind.is_unspecified and bind.version==4 else '::1' if bind.is_unspecified else str(bind)
-        row('服务器本机',f'http://{host(connect)}:{http}/')
-    if not (https and server) and not (http and bind): sys.exit('未识别可用的管理地址')
-    if values.get('tls:force_https')=='true' and https: row('访问方式','HTTP 自动跳转到 HTTPS')
-    sys.exit()
 p=port(values.get('dns:port',''))
 if mode=='endpoint':
     if not p or values.get('dns:serve_plain_dns')=='false': sys.exit('本机普通 DNS 未启用或端口无效')
@@ -98,3 +89,12 @@ for key,label in (('upstream_dns','上游 DNS'),('fallback_dns','后备 DNS'),('
     for i in range(0,min(len(servers),8),2):
         row(label if i==0 else ' ', '  '.join(servers[i:i+2]))
     if len(servers)>8: row(' ',f'另有 {len(servers)-8} 项')
+if mode=='panel':
+    print()
+    if https and server:
+        row('管理面板',f'https://{server}:{https}/')
+    if http and bind:
+        connect='127.0.0.1' if bind.is_unspecified and bind.version==4 else '::1' if bind.is_unspecified else str(bind)
+        row('服务器本机',f'http://{host(connect)}:{http}/')
+    if not (https and server) and not (http and bind): sys.exit('未识别可用的管理地址')
+    if values.get('tls:force_https')=='true' and https: row('访问方式','HTTP 自动跳转到 HTTPS')

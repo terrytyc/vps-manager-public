@@ -183,24 +183,19 @@ def change_setting(cfg, section, key, value):
     validate(cfg)
 
 
-def effective_dns(state, name, now):
-    """Share the same last-good deadline between enforcement and the allowlist page."""
-    cached = state.get("dns", {}).get(name, {})
-    return cached.get("ips", []) if now < cached.get("expires", 0) else []
-
-
 def networks(cfg, state, now):
-    allowed = []
-    failed = []
+    allowed, failed, resolved = [], [], {}
     for item in cfg["allow"]:
         try:
             allowed.append(allow_network(item))
         except ValueError:
-            ips = effective_dns(state, item, now)
-            if not ips or not state["dns"][item].get("ok"):
+            cached = state.get("dns", {}).get(item, {})
+            ips = cached.get("ips", []) if now < cached.get("expires", 0) else []
+            resolved[item] = ips
+            if not ips or not cached.get("ok"):
                 failed.append(item)
             allowed.extend(allow_network(ip) for ip in ips)
-    return allowed, failed
+    return allowed, failed, resolved
 
 
 def protected(value, nets):

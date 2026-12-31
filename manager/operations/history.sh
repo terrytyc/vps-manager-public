@@ -2,7 +2,7 @@
 xm_service_report() {
     local xr ng state=0 listen=unchecked cert=unchecked domain light=0
     xr=$(systemctl is-active xray 2>/dev/null || :)
-    if declare -F light_installed >/dev/null && light_installed; then light=1 ng=absent
+    if light_installed; then light=1 ng=absent
     else ng=$(systemctl is-active nginx 2>/dev/null || :); fi
     xr=${xr:-unknown}
     ng=${ng:-unknown}
@@ -78,25 +78,21 @@ xm_result_store() {
 xm_maintenance_result() {
     local operation=$1 outcome=$2 update_rc=$3 restart_status=$4 state=0 fields rc now summary other=scheduled
     fields=$(xm_service_report) || state=$?
-    if [[ " $fields " == *' cert_disk=invalid '* ]]; then state=2; fi
+    if [[ " $fields " == *' cert_disk=invalid '* ]]; then state=2 verified_cert=invalid; fi
+    # 仅磁盘证书失效且实际监听正常时，仍可确认服务已成功重启。
+    if ((state)) && [[ $fields != *'listen=ok cert_disk=invalid'* ]]; then verified_service=failed; fi
     if [[ $restart_status == requested ]]; then
-        if ((state)) && [[ $fields != *'listen=ok cert_disk=invalid'* ]]; then restart_status=failed
+        if [[ $verified_service == failed ]]; then restart_status=failed
         else restart_status=ok; fi
     fi
-    if [[ -v verified_restart ]]; then
-        verified_restart=$restart_status
-        if [[ $fields == *cert_disk=invalid* ]]; then verified_cert=invalid; fi
-        if ((state)) && [[ $fields != *'listen=ok cert_disk=invalid'* ]]; then verified_service=failed; fi
-    fi
+    verified_restart=$restart_status
     rc=$update_rc
     if [[ $state != 0 || $restart_status == failed || $restart_status == skipped ||
           $restart_status == pending || -n ${pending_error:-} ]]; then rc=2; fi
     now=$(TZ=Asia/Shanghai date -Is)
     summary="$now source=${XM_SOURCE:-manual} action=$operation update=$outcome update_rc=$update_rc restart=$restart_status $fields exit=$rc"
-    # 原始字段写入结果文件，合并维护只展示一份可读摘要。
-    if [[ -z ${batch_origin:-} && -z ${xm_manual_receipt:-} ]]; then log "$summary"; fi
-    if [[ $fields == *cert_disk=invalid* ]]; then log "磁盘证书校验失败，请在菜单 4 检查证书"; fi
-    if ((state && ! ${install_missing:-0})) && [[ $fields != *'listen=ok cert_disk=invalid'* ]]; then
+    if [[ $verified_cert == invalid ]]; then log "磁盘证书校验失败，请在菜单 4 检查证书"; fi
+    if [[ $verified_service == failed ]] && ((! ${install_missing:-0})); then
         log "服务或监听检查异常，请手动核对服务状态和日志，未自动启动停用服务"
     fi
     if ! printf '%s\n' "$summary" > "$WORK/last"; then
@@ -200,17 +196,12 @@ xm_daily_status() {
 
 # 按来源从结果文件和最近两份日志取最新记录，兼容仅有单行结果的部署。
 xm_last_maintenance() {
-    local source=$1 source_label=$2 file row stamp action update restart code epoch latest=-1 when result summary=''
-    shift 2
-    if [[ -f $LOG_LINK_DIR/maintenance.last.$source.failed ]]; then
-        if [[ ${UI_VIEW:-0} == 1 ]]; then ui_row "$source_label" '最近结果保存失败'
-        else log "$source_label 最近结果保存失败，请检查维护日志"; fi
-        return 0
-    fi
-    for file in "$@"; do
+    local source label file rows row stamp epoch action update restart code when result
+    local -A latest=([manual]=-1 [scheduled]=-1) records=()
+    for file in "$1.1" "$1" "$STATE_DIR/maintenance.last"; do
         [[ -f $file && -r $file ]] || continue
-        row=$(awk -v src="source=$source" '
-            $2==src && $1~/^[0-9-]+T[0-9:+Z-]+$/ {
+        rows=$(awk '
+            $2~/^source=(scheduled|manual)$/ && $1~/^[0-9-]+T[0-9:+Z-]+$/ {
                 a=u=r="-"; e=""
                 for (i=3;i<=NF;i++) {
                     if ($i~/^action=[a-z]+$/) a=substr($i,8)
@@ -218,15 +209,31 @@ xm_last_maintenance() {
                     if ($i~/^restart=[a-z]+$/) r=substr($i,9)
                     if ($i~/^exit=[0-9]+$/) e=substr($i,6)
                 }
-                if (e!="") last=$1" "a" "u" "r" "e
+                if (e!="") last[$2]=$1" "a" "u" "r" "e
             }
-            END {print last}' "$file" 2>/dev/null) || continue
-        [[ -n $row ]] || continue
-        epoch=$(date -d "${row%% *}" +%s 2>/dev/null) || continue
-        ((epoch >= latest)) || continue
-        read -r stamp action update restart code <<<"$row"
-        latest=$epoch
-        when=$(TZ=Asia/Shanghai date -d "@$epoch" '+%F %T')
+            END {for (s in last) print substr(s,8),last[s]}' "$file" 2>/dev/null) || continue
+        while read -r source stamp row; do
+            [[ -n $source ]] || continue
+            epoch=$(date -d "$stamp" +%s 2>/dev/null) || continue
+            ((epoch >= latest[$source])) || continue
+            latest[$source]=$epoch records[$source]=$row
+        done <<<"$rows"
+    done
+    for source in scheduled manual; do
+        if [[ $source == scheduled ]]; then label='Xray 定时'; else label='Xray 手动'; fi
+        if [[ ${UI_VIEW:-0} != 1 ]]; then label=${label/ /}; fi
+        if [[ -f $LOG_LINK_DIR/maintenance.last.$source.failed ]]; then
+            if [[ ${UI_VIEW:-0} == 1 ]]; then ui_row "$label" '最近结果保存失败'
+            else log "$label 最近结果保存失败，请检查维护日志"; fi
+            continue
+        fi
+        if [[ -z ${records[$source]:-} ]]; then
+            if [[ ${UI_VIEW:-0} == 1 ]]; then ui_row "$label" '暂无记录'
+            else log "上次维护（$label source=$source）  暂无可查记录"; fi
+            continue
+        fi
+        read -r action update restart code <<<"${records[$source]}"
+        when=$(TZ=Asia/Shanghai date -d "@${latest[$source]}" '+%F %T')
         if [[ $update == partial ]]; then result=部分失败
         elif [[ $code != 0 || $update == failed || $update == interrupted ]]; then result=失败
         elif [[ $restart == deferred || $restart == pending ]]; then result=待应用
@@ -240,15 +247,12 @@ xm_last_maintenance() {
         case $restart in
             none) restart='未重启';; ok) restart='已重启';; failed) restart='重启失败';; skipped) restart='跳过重启';; deferred) restart='随整机重启生效';; pending) restart='待应用';;
         esac
-        summary="北京时间 $when  $result（exit=$code）  $action $update，Xray $restart"
+        if [[ ${UI_VIEW:-0} == 1 ]]; then
+            if [[ $code != 0 ]]; then result+="（退出码 $code）"; fi
+            ui_row "$label" "$when" "$result"
+            ui_row '' "$action $update" "Xray $restart"
+        else log "上次维护（$label source=$source）  北京时间 $when  $result（exit=$code）  $action $update，Xray $restart"; fi
     done
-    if [[ ${UI_VIEW:-0} != 1 ]]; then log "上次维护（$source_label source=$source）  ${summary:-暂无可查记录}"
-    elif [[ -z $summary ]]; then ui_row "$source_label" '暂无记录'
-    else
-        if [[ $code != 0 ]]; then result+="（退出码 $code）"; fi
-        ui_row "$source_label" "$when" "$result"
-        ui_row '' "$action $update" "Xray $restart"
-    fi
 }
 
 # 等锁超时没有独占权。独立记录只在比正式结果更新时生效。
@@ -283,7 +287,7 @@ job_status() {
 xm_job_status() {
     local logfile=$1 file=${2:-/etc/cron.d/xray-manager}
     local current latest heading='最近执行' label='最近整机维护' schedule_rc=0 light=0 record='' applied=0
-    if declare -F light_installed >/dev/null && light_installed; then light=1; fi
+    if light_installed; then light=1; fi
     # 计划错误往往正是上次维护失败的原因。保留错误码，仍展示回执、历史和当前状态。
     xm_daily_status "$file" || schedule_rc=$?
     latest=$(daily_result_file)
@@ -322,8 +326,7 @@ xm_job_status() {
                 if [[ -n $patrol ]]; then ui_row '巡检' "$patrol"; fi
             fi
         else ui_row '整机维护' "${record:-暂无记录}"; fi
-        xm_last_maintenance scheduled 'Xray 定时' "$logfile.1" "$logfile" "$STATE_DIR/maintenance.last"
-        xm_last_maintenance manual 'Xray 手动' "$logfile.1" "$logfile" "$STATE_DIR/maintenance.last"
+        xm_last_maintenance "$logfile"
         ui_title '当前状态'
         if ((applied)); then ui_row '内核更新' '整机重启后已生效'; fi
         xm_service_report menu || ui_warn '服务异常，请在 5 → 1 检查。'
@@ -331,8 +334,7 @@ xm_job_status() {
     fi
     if [[ -n $record ]]; then log "$label  $record"; else log "暂无统一维护记录"; fi
     if ((applied)); then log '当前内核更新  整机重启后已生效'; fi
-    xm_last_maintenance scheduled Xray定时 "$logfile.1" "$logfile" "$STATE_DIR/maintenance.last"
-    xm_last_maintenance manual Xray手动 "$logfile.1" "$logfile" "$STATE_DIR/maintenance.last"
+    xm_last_maintenance "$logfile"
     if current=$(xm_service_report); then
         log "当前服务 $current"
     else

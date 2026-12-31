@@ -84,7 +84,8 @@ host_audit() {
         if ((light)) && [[ $t == */acme.log ]]; then continue; fi
         if [[ -e $t || -L $t ]]; then audit_path "$t" f '600 root:root'; fi
     done
-    if msg=$(job_rotation_status); then ui_row '日志轮转' "$msg"
+    # 安装自检已逐字核对轮转模板，这里只查定时器、执行结果与日志文件。
+    if msg=$(job_rotation_runtime); then ui_row '日志轮转' "$msg"
     else issue "${msg:-无法核对日志轮转状态}"; fi
     if [[ ${1:-1} == 1 ]]; then
         pid=$(systemctl show -p MainPID --value nginx) || pid=0

@@ -5,7 +5,8 @@ light_installed() {
     local file=${1:-$STATE_DIR/settings.json}
     [[ -f $file && ! -L $file ]] && jq -e '.version==2 and .MODE=="light"' "$file" >/dev/null 2>&1
 }
-defaults() {
+INITIAL_PORTS=''
+reset_profile() {
     MODE=${1:-full} SERVER_IP='' LIGHT_AGH=0 TLS_WAS_DISABLED=0
     DOMAIN='' ID='' SID='' PRIV='' PUB=''
     INITIAL_READY=0 INITIAL_TARGET_FILE='' INSTALL_AGH_HASH='' INSTALL_AGH_PASSWORD='' INSTALL_BARK_TOKEN=''
@@ -13,13 +14,40 @@ defaults() {
     # 端口的上次值由 LAST_$k 间接读取，仅在停用时保存。
     # shellcheck disable=SC2034
     LAST_P_VIS='' LAST_P_REAL='' LAST_P_TLS=''
-    P_VIS=7777 P_REAL=6666 P_TLS=5555 REAL_PATH=/reality-xhttp TLS_PATH=/tls-xhttp/
     DOMAIN_STRATEGY=ForceIPv4
-    DNS_JSON=$(dns_default)
+    P_VIS=${2:-} P_REAL=${3:-} P_TLS=${4:-} REAL_PATH=${5:-} TLS_PATH=${6:-}
     if is_light; then
-        P_VIS=0 P_TLS=0
+        P_VIS=${P_VIS:-0} P_TLS=${P_TLS:-0}
         DNS_JSON=$(light_dns)
+    else DNS_JSON=$(dns_default); fi
+    INITIAL_PORTS=''
+}
+defaults() {
+    reset_profile "$@"
+    local uuid
+    if [[ -z $P_VIS || -z $P_REAL || -z $P_TLS ]]; then random_ports; fi
+    if [[ -z $REAL_PATH || -z $TLS_PATH ]]; then
+        IFS= read -r uuid </proc/sys/kernel/random/uuid || die '无法生成随机路径'
+        REAL_PATH=${REAL_PATH:-/${uuid:0:8}${uuid:9:4}}
+        TLS_PATH=${TLS_PATH:-/${uuid:24}/}
     fi
+}
+# 每份草稿一次取出已用端口，只给缺少值的入口随机分配。0 表示手动停用。
+random_ports() {
+    local field port listeners='' tries
+    if command -v ss >/dev/null && listeners=$(ss -H -lntu 2>/dev/null); then INITIAL_PORTS=' '; fi
+    for field in P_VIS P_REAL P_TLS; do
+        [[ -z ${!field} ]] || continue
+        for ((tries=0; tries<64; tries++)); do
+            port=$((20000 + RANDOM % 12000))
+            [[ $port != "$P_VIS" && $port != "$P_REAL" && $port != "$P_TLS" &&
+               $listeners != *":$port "* ]] || continue
+            printf -v "$field" '%s' "$port"
+            if [[ -n $INITIAL_PORTS ]]; then INITIAL_PORTS+="$port "; fi
+            break
+        done
+        [[ -n ${!field} ]] || die '未能随机选取空闲端口，请手动指定。'
+    done
 }
 outbound_strategy() {
     jq -er '.outbounds[] | select(.tag=="z_direct_outbound" and .protocol=="freedom")
@@ -55,34 +83,32 @@ save_state() {
     } | jq -Rn 'reduce inputs as $k ({}; .[$k]=input) | .dns |= fromjson | .version=2' > "$1"
 }
 read_state() {
-    local k v
-    if [[ ! -f $1 || -L $1 ]] || ! jq -es 'length==1 and .[0].version==2' "$1" >/dev/null; then
-        die "仅支持 version 为 2 的 settings.json，请核对管理参数"
-    fi
-    # 未标注模式的 V2 文件保持原有字节格式。轻量模式中 DOMAIN 只用于 REALITY 的目标与 SNI。
-    MODE=$(jq -er 'if has("MODE") then .MODE else "full" end | select(.=="light" or .=="full")' "$1") ||
-        die '未知的部署模式，请检查 settings.json'
-    SERVER_IP='' TLS_WAS_DISABLED=0
-    if is_light; then
-        SERVER_IP=$(jq -er '.SERVER_IP | strings | select(test("^[0-9A-Fa-f:.]+$"))' "$1") ||
-            die '轻量模式缺少服务器 IP'
-        TLS_WAS_DISABLED=$(jq -er 'if has("TLS_WAS_DISABLED") then .TLS_WAS_DISABLED | select(.=="1") else "0" end' "$1") ||
-            die '轻量模式保留的 TLS 开关状态无效'
-    fi
-    for k in "${FIELDS[@]}"; do
-        v=$(jq -er --arg k "$k" '.[$k]|strings' "$1") || die "缺少有效的 V2 参数 $k"
-        printf -v "$k" '%s' "$v"
-    done
-    for k in P_VIS P_REAL P_TLS; do
-        v=''
-        if [[ ${!k} == 0 ]]; then
-            v=$(jq -er --arg k "LAST_$k" '.[$k] // "" | strings' "$1") || die '保留的独立端口格式错误'
-            if [[ -n $v ]]; then [[ $v =~ ^[1-9][0-9]{0,4}$ && $v -le 65535 ]] || die '保留的独立端口无效'; fi
-        fi
-        printf -v "LAST_$k" '%s' "$v"
-    done
+    local raw k i=0
+    INITIAL_PORTS=''
+    local -a fields=(MODE SERVER_IP TLS_WAS_DISABLED "${FIELDS[@]}" LAST_P_VIS LAST_P_REAL LAST_P_TLS DNS_JSON) values
+    [[ -f $1 && ! -L $1 ]] || die '管理参数文件缺失或路径异常'
+    # 一次解析并校验整份配置。只向固定字段赋值，不执行输入内容。
+    raw=$(jq -ers --args '
+        def check($ok; $msg): if $ok then . else error($msg) end;
+        def line: (type=="string" and (test("[\\r\\n\\x00]")|not));
+        check(length==1 and (.[0]|type=="object" and .version==2); "仅支持一份 V2 管理参数") | .[0] |
+        (if has("MODE") then .MODE else "full" end) as $mode |
+        check($mode=="full" or $mode=="light"; "未知的部署模式") |
+        (if $mode=="light" then
+            check(.SERVER_IP | line and test("^[0-9A-Fa-f:.]+$"); "轻量模式缺少服务器 IP") |
+            check((has("TLS_WAS_DISABLED")|not) or .TLS_WAS_DISABLED=="1"; "轻量模式保留的 TLS 开关状态无效") |
+            [.SERVER_IP, (.TLS_WAS_DISABLED // "0")]
+         else ["","0"] end) as $extra |
+        [$ARGS.positional[] as $k | .[$k] | check(line; "缺少有效的 V2 参数 \($k)")] as $fixed |
+        [("P_VIS","P_REAL","P_TLS") as $k | if .[$k]=="0" then (.["LAST_"+$k] // "") else "" end |
+            check(line and (.=="" or (test("^[1-9][0-9]{0,4}$") and tonumber<=65535)); "保留的独立端口无效")] as $last |
+        check(.dns|type=="object"; "缺少有效的 V2 DNS 参数") |
+        $mode, $extra[], $fixed[], $last[], (.dns|tojson)' "${FIELDS[@]}" <"$1") ||
+        die '请核对 settings.json'
+    mapfile -t values <<<"$raw"
+    ((${#values[@]} == ${#fields[@]})) || die '管理参数不完整'
+    for k in "${fields[@]}"; do printf -v "$k" '%s' "${values[i++]}"; done
     validate_strategy
-    DNS_JSON=$(jq -ce '.dns|objects' "$1") || die "缺少有效的 V2 DNS 参数"
 }
 # 已部署时绝不以初装文件覆盖现用参数。
 load_config() {

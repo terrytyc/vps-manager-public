@@ -3,7 +3,7 @@ overview_note_action() {
     [[ -n ${OVERVIEW_REQUEST:-} ]] || return 0
     if [[ $1 == read ]]; then
         [[ ${OVERVIEW_CHECK:-0} == 1 ]] || return 0
-    elif declare -F overview_invalidate >/dev/null; then
+    else
         (overview_invalidate "$1") </dev/null >/dev/null 2>&1 || :
     fi
     if [[ $1 != urgent ]]; then : 2>/dev/null >"$OVERVIEW_REQUEST" || :; fi

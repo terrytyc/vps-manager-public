@@ -16,7 +16,7 @@ from contextlib import redirect_stderr
 from . import host
 from .events import log_file
 from .monitor import domains, initial_answers, refresh, serve, wall_time
-from .rules import (LABELS, PROFILE_FIELDS, address, allow_value, bans, block, change_setting, defaults, effective_dns,
+from .rules import (LABELS, PROFILE_FIELDS, address, allow_value, bans, block, change_setting, defaults,
                     expunge, networks, profile_config, protected, prune, record, require, seconds,
                     validate)
 
@@ -53,14 +53,14 @@ def status():
     now = int(time.time())
     cfg = host.load_config()
     state = host.load_state()
-    nets, unresolved = networks(cfg, state, now)
+    nets, unresolved, resolved = networks(cfg, state, now)
     prune(cfg, state, now, nets)
     installed = host.unit_managed()
     table = host.nft_table() if installed or cfg["installed"] else False
     return dict(config=cfg, installed=installed, running=installed and host.service_active(),
                 table=table, bans=bans(cfg, state), events=state["events"],
                 unresolved=unresolved,
-                resolved={name: effective_dns(state, name, now) for name in domains(cfg)})
+                resolved=resolved)
 
 
 def health(info):
@@ -109,7 +109,7 @@ def stage(args, cfg, state, now, answers, *, cutover_us=None):
     previous = copy.deepcopy(cfg)
     old_bans = bans(cfg, state)
     refresh(cfg, state, now, answers)
-    nets, _ = networks(cfg, state, now)
+    nets, _, _ = networks(cfg, state, now)
     prune(cfg, state, now, nets)
     command, *rest = args
     if command == "set" and len(rest) == 3:
@@ -135,7 +135,7 @@ def stage(args, cfg, state, now, answers, *, cutover_us=None):
         else:
             raise ValueError(USAGE)
         refresh(cfg, state, now, answers)
-        nets, _ = networks(cfg, state, now)
+        nets, _, _ = networks(cfg, state, now)
         prune(cfg, state, now, nets)
     elif command == "ban" and len(rest) == 2:
         require(cfg["mode"] == "enforce", "请先启用自动封禁")

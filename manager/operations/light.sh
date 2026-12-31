@@ -6,7 +6,7 @@ light_check_paths() {
 }
 # 轻量安装复用配置发布、组件备份和待应用记录，不建立网站或签发证书。
 light_apply() (
-    local how=$1 scope=$2 STAGE='' FORCE_SERVICES=0 CONFIG_APPLY_EXTERNAL=0
+    local handover=${handover:-} how=$1 scope=$2 STAGE='' FORCE_SERVICES=0 CONFIG_APPLY_EXTERNAL=0
     local DEFER_FIREWALL=1 CONFIG_FIREWALL=existing keep_paused=0
     local light_fw=${light_fw:-1} light_jobs=${light_jobs:-1} light_guard=${light_guard:-1} light_tune=${light_tune:-1}
     if [[ ${INITIAL_PLAN:-} == light && $scope != previewed ]]; then
@@ -18,7 +18,7 @@ light_apply() (
         light_installed || die '现有部署不是轻量模式，请先使用模式切换。'
     else load_config preflight; fi
     light_check_paths
-    if [[ $how == deploy ]] && ((light_guard)); then profile_security_preflight || return 1; fi
+    if [[ $how == deploy && $scope != previewed ]] && ((light_guard)); then profile_security_preflight || return 1; fi
     stack_flags 1 1 preflight
     if [[ $scope != previewed ]]; then
         if [[ -s $STATE_DIR/stack.json ]] && jq -e '.agh==true' "$STATE_DIR/stack.json" >/dev/null; then LIGHT_AGH=1; fi
@@ -52,7 +52,7 @@ light_apply() (
             fi
         fi
     fi
-    install_candidate_check preview 1
+    if [[ -z $handover ]]; then install_candidate_check; fi
     if [[ $how == deploy ]]; then
         cb_before_setup "${parts[@]}" || die '轻量部署前备份失败，未提交。'
         local CB_SKIP=1
@@ -60,7 +60,6 @@ light_apply() (
     stack_pin
     install_end_preview
     bootstrap
-    validate_settings
     ensure_service_account
     if [[ $how == restore ]]; then
         chgrp -R xray "$CONF"; chmod 750 "$CONF"; chmod 640 "$CONF"/*
@@ -68,7 +67,6 @@ light_apply() (
     STAGE=$(mktemp -d "$WORK/light.XXXXXXXX")
     render_all
     stage_services
-    check_ports_before_install 1
     if ((light_fw)); then CONFIG_FIREWALL=full; firewall_sync full initial; fi
     if [[ $how == deploy ]]; then initial_checkpoint light; fi
     commit_config 1
@@ -170,7 +168,7 @@ mode_upgrade() {
     if ((!add_bark)); then bn_enabled=false; fi
     notify_candidate
     xm_install "$WORK/notification" "$STATE_DIR/notify.json" 0600
-    stack_apply upgrade 0 "$add_bark"
+    stack_apply upgrade "$add_bark"
     if ((add_agh)); then agh_install; fi
     if ((add_bark)); then
         if bark_exists; then bark_repair; else bark_install; fi
@@ -195,7 +193,6 @@ mode_downgrade() {
     STAGE=$(mktemp -d "$WORK/switch.XXXXXXXX")
     render_all
     stage_services
-    check_ports_before_install 1
     if ((LIGHT_AGH)); then
         # 等待确认和备份期间站点、续期或软件包依赖可能变化，先复查再停止 DNS。
         uninstall_menu --switch-preview >/dev/null || die '站点卸载预检未通过，未转换 AdGuard Home。'
@@ -210,11 +207,11 @@ mode_downgrade() {
     finish_redeployment
 }
 mode_switch() (
-    local observed answer='' id='' add_agh=0 add_bark=0
+    local handover=''
+    local answer='' id='' add_agh=0 add_bark=0
     begin_edit full
     require_v2
     if config_apply_pending || xray_intentionally_absent; then die '请先完成现有部署的应用或修复。'; fi
-    observed=$(install_read_components)
     if is_light; then
         ui_page '切换部署模式 > 轻量 → 完整'
         ui_row 新增 'Nginx、网站、ACME 证书和每日续期检查'
@@ -258,14 +255,12 @@ mode_switch() (
         elif [[ $DNS_JSON == "$(dns_default)" ]]; then DNS_JSON=$(light_dns)
         else dns_agh_preflight planned || return 0; fi
     fi
-    STAGE='' install_candidate_check preview 1
+    STAGE='' install_candidate_check
     show_plan
     ui_warn '切换前创建手动备份。可能中断连接，失败请按备份核对并恢复。'
     ask answer '输入 SWITCH 确认切换，回车取消'
     [[ $answer == SWITCH ]] || { ui_feedback '已取消，未应用变更。'; return 0; }
     lock_edit
-    if ! is_light; then light_check_paths; fi
-    [[ $(install_read_components) == "$observed" ]] && ! config_apply_pending || die '组件状态已改变，请重新确认。'
     if is_light && ((LIGHT_AGH)); then light_agh_recheck "$previous_domain"; fi
     stack_pin_script preview
     stack_flags 1 1 preflight

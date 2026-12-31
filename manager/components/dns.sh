@@ -1,5 +1,7 @@
 # DNS_JSON 保留停用项和编辑状态，写入 Xray 时只生成有效项。
 # Debian 最小系统可能尚无 jq。安装向导读取内置参数时无须安装软件。
+PUBLIC_DNS=(1.1.1.1 8.8.8.8 9.9.9.9)
+public_dns() { printf '%s' "${PUBLIC_DNS[RANDOM % ${#PUBLIC_DNS[@]}]}"; }
 dns_default() {
     printf '%s\n' '{"servers":["tcp+local://127.0.0.1:53335","8.8.8.8"],"disableCache":true}'
 }
@@ -28,15 +30,9 @@ profile_xray_dns_json() {
     python3 -ISB <(profile_dns_python) xray <<<"$DNS_JSON"
 }
 profile_agh_read() {
-    if [[ ! -e $AGH_CONF && ! -L $AGH_CONF ]]; then
-        if [[ $1 == agh ]]; then echo null; fi
-        return 0
-    fi
     agh_config_safe || return 1
-    python3 -IB <(profile_dns_python) "$1" "${MODE:-full}" 4<<<"${DOMAIN:-}" <"$AGH_CONF"
+    python3 -IB <(profile_dns_python) agh "${MODE:-full}" 4<<<"${DOMAIN:-}" <"$AGH_CONF"
 }
-profile_agh_dns_json() { profile_agh_read agh; }
-profile_agh_hash() { profile_agh_read hash; }
 profile_agh_render() {
     if [[ -z ${INITIAL_AGH_DNS:-} ]]; then cat; return; fi
     python3 -ISB <(profile_dns_python) render "${MODE:-full}" 3<<<"$INITIAL_AGH_DNS" 4<<<"${DOMAIN:-}"
@@ -158,9 +154,8 @@ dns_edit() {
         old=$(jq -c --argjson r "$rules" '
             if (.domains // [] | length)==0 then .skipFallback=true else . end |
             if (.domains // [] | unique)!=$r then .domains=$r else . end' <<<"$old")
-        addr=${addr:-8.8.8.8}
     fi
-    dns_read "解析地址（IP 或完整 DNS URL，输入隐藏）" "${addr:-8.8.8.8}" address
+    dns_read "解析地址（IP 或完整 DNS URL，输入隐藏）" "${addr:-$(public_dns)}" address
     addr=$REPLY
     if [[ $addr == *[[:space:]]* ]]; then
         ui_feedback "解析地址不能包含空白字符"

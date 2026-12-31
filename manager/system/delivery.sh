@@ -400,7 +400,7 @@ reload_cert() (
     exec 8>"$state/reload.lock" || die "无法创建证书锁"
     flock -w 45 8 || die "证书更新仍在进行"
     # 独立 ACME 回调可能由持有管理锁的维护任务启动。只标旧，不等管理锁。
-    if [[ -z ${OVERVIEW_REQUEST:-} ]] && declare -F overview_invalidate >/dev/null; then
+    if [[ -z ${OVERVIEW_REQUEST:-} ]]; then
         trap '(overview_invalidate) </dev/null >/dev/null 2>&1 || :' EXIT
     fi
     [[ $(cert_curve "$crt") == secp384r1 ]] || die "现有证书不符合 EC-384 标准，保留原文件和服务状态"

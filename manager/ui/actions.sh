@@ -41,23 +41,9 @@ cert_action() {
                 lock_manager; require_v2 site; issue_cert
                 if config_apply_pending; then config_apply_hint; log '补应用后请到 1 → 4 核对剩余组件和计划。'; fi
             fi ;;
-        acme-2) if ui_action_confirm '按到期时间检查续期？'; then lock_manager; require_v2 site; cert_renew; fi ;;
-        acme-3) if ui_action_confirm '重试证书回调？生效时可能重启 Xray 或故障中的关联服务'; then lock_manager; require_v2 site; cert_retry; fi ;;
-        acme-4) lock_manager read; check_acme ;;
-
-        bark-[3-8]) stack_manage "$1" ;;
-        bark-1) [[ -f $BARK_SITE ]] || die '未配置 Bark 站点'; cat -- "$BARK_SITE" ;;
-        bark-2)
-            if [[ -e $BARK_SITE || -L $BARK_SITE ]] && ! managed_bark; then ui_feedback '已保留自定义 Bark 站点。'; return 0; fi
-            if ui_action_confirm '同步 Bark 站点和已启用的 UFW 规则？站点变化时仅重载 Nginx。'; then lock_manager; sync_bark; firewall_sync; fi ;;
-
-    esac
-}
-site_acme_action() {
-    case $1 in
-        acme-1) cert_action acme-1 ;;
-        acme-2) cert_action acme-3 ;;
-        acme-3) cert_action acme-4 ;;
+        acme-renew) if ui_action_confirm '按到期时间检查续期？'; then lock_manager; require_v2 site; cert_renew; fi ;;
+        acme-2) if ui_action_confirm '重试证书回调？生效时可能重启 Xray 或故障中的关联服务'; then lock_manager; require_v2 site; cert_retry; fi ;;
+        acme-3) lock_manager read; check_acme ;;
     esac
 }
 # 从当前文件向前补足轮转历史。汇总按整条记录取最近三次，保留 Bark 正文内的空行。
@@ -78,8 +64,7 @@ service_action() {
         logs-4) job_log_view update.log ;;
         logs-5) job_log_view system.log ;;
         logs-6) job_log_view acme.log ;;
-        control-1) if ui_action_confirm '将中断当前代理连接，确认重启 Xray？'; then lock_manager; config_restart_xray; fi ;;
-        control-2) if ui_action_confirm '仅平滑重载 Nginx？'; then lock_manager; nginx_check; systemctl reload nginx; log "Nginx 已平滑重载"; fi ;;
+        xray-restart) if ui_action_confirm '将中断当前代理连接，确认重启 Xray？'; then lock_manager; config_restart_xray; fi ;;
         update-1) ui_report; lock_manager; maintain core ;;
         update-2) ui_report; lock_manager; maintain geo ;;
         update-3) ui_report; lock_manager; maintain all ;;

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Deterministic, offline, single-file release builder."""
-import argparse, base64, hashlib, io, os, re, runpy, subprocess, tempfile, zipfile
+import argparse, base64, hashlib, io, os, re, subprocess, tempfile, zipfile
 from pathlib import Path
 from core.registry import compile_tables
 BASE=Path(__file__).resolve().parent
@@ -41,9 +41,7 @@ def build():
     scripts=source('modules.list').read_text().splitlines()
     assert len(scripts)==len(set(scripts))
     text='\n'.join(expand(p) for p in scripts)
-    # 相同程序的两种默认值使用同一版本。既不依赖 Git，也不把提交编号写入发行文件。
-    normalize=runpy.run_path(str(source('tools/script_update.py')))['public_bytes']
-    version='v3-'+hashlib.sha256(normalize(text.encode())).hexdigest()[:12]
+    version='v3-'+hashlib.sha256(text.encode()).hexdigest()[:12]
     assert text.count('SCRIPT_VERSION=VERSION_PLACEHOLDER')==1
     text=text.replace('SCRIPT_VERSION=VERSION_PLACEHOLDER','SCRIPT_VERSION='+version)
     assert not re.search(r'^@@file |@@\{',text,re.M)

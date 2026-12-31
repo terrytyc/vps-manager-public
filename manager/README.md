@@ -22,10 +22,10 @@
 | `reality_targets` | 最多 16 个候选主机名，供手动选择。无人值守安装须明确设置 `reality_target`。 |
 | `adguard_home` | 轻量模式是否安装本机 AdGuard Home，默认 `false`。 |
 | `id`、`short_id`、`private_key` | 留空自动生成。沿用已有身份时请在安全环境内填写。 |
-| `vision_port`、`reality_port`、`tls_port` | 独立端口，整数 0 表示关闭。完整模式默认依次为 7777、6666、5555。轻量模式默认只启用 6666，不支持 TLS XHTTP。 |
+| `vision_port`、`reality_port`、`tls_port` | 独立端口，整数 0 表示关闭。完整模式省略时从 20000 至 31999 随机选取互不重复的端口。轻量模式默认只启用随机的独立 REALITY XHTTP 端口，不支持 TLS XHTTP。 |
 | `last_vision_port`、`last_reality_port`、`last_tls_port` | 可选，记录独立入口停用前的端口号（1 至 65535）。导入时仍按当前端口设置启停。 |
 | `tls_was_disabled` | 轻量模式可保留 `tls_path` 和 `last_tls_port`，供切回完整模式时使用。若此前手动关闭 TLS 独立入口，设为 `true` 可让它在切回后保持关闭，此时须提供 `last_tls_port`。 |
-| `reality_path`、`tls_path` | 请求路径以 `/` 开头，TLS 路径还需以 `/` 结尾。 |
+| `reality_path`、`tls_path` | 省略时随机生成。请求路径以 `/` 开头，TLS 路径还需以 `/` 结尾。 |
 | `domain_strategy` | 出站解析策略可选 `ForceIPv4` 或 `UseIPv4`，默认为前者。 |
 | `agh_password_hash` | 可选 bcrypt 摘要，成本 12。新建账号时留空会生成随机密码。请妥善保存初始凭据，取回后删除 `/etc/xray/manager/agh-initial.txt`。 |
 | `bark_token`、`bark_enabled` | 完整模式可选。有令牌时默认启用定时通知，设为 `false` 可保留令牌并关闭定时通知。没有令牌不能设为 `true`。安全通知独立控制。旧版引用的默认设备缺少令牌时，导出的 `bark_enabled` 为 `false`。 |
@@ -34,6 +34,8 @@
 | `security` | 可指定 `mode`（`observe` 仅观察、`enforce` 主动拦截、`off` 关闭）、`allow` 白名单、`rules` 规则和 `notify` 通知开关及去重。默认仅观察。设 `installed` 为 `false` 可不安装，模式只能关闭。历史封禁不导入。 |
 | `maintenance` | `time` 是北京时间，省略用 `03:15`。`items` 可选 `os`、`agh`、`xray`、`geo`、`acme`、`bark`，省略时按模式和组件预选，空列表停用。停用 `acme` 后请自行安排证书续期。 |
 | `tuning` | 初装时省略此项会按主机资源自动调优，`{}` 跳过。`{"base": true}` 只做 BBR、fq 等基础调优，保持原队列。指定 `queue_depth` 时一并启用基础调优，可选 4096、8192、16384、32768 或 65536。`tcp_max_mib` 可单独设置 TCP 缓冲上限，取 1 至 2047 的整数。保留主机更高上限。 |
+
+新建 AdGuard Home 时，第三个备用 DNS 和新增分流规则的默认地址会从 1.1.1.1、8.8.8.8、9.9.9.9 中随机选取。导入自定义备用列表时原样使用，空列表表示关闭备用 DNS。已保存的地址不会随脚本更新改变。
 
 轻量模式仅检查选中的目标。请确认站点允许此用途，且证书有效并支持 TLS 1.3、X25519 和 HTTP/2。握手或未通过认证的连接可能产生目标站点流量。
 

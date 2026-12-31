@@ -142,10 +142,10 @@ audit_notifications() {
     fi
 }
 audit_job_defaults() {
-    local job light=${1:-0}
+    local job light=${1:-0} next=${2:-}
     if [[ -f $STATE_DIR/daily.json ]]; then
         audit_path "$STATE_DIR/daily.json" f '600 root:root'
-        if ((!light)) && { ! jq -e 'length==6 and all(.[]; .==true)' "$STATE_DIR/daily.json" >/dev/null || [[ $(daily_checked_time) != 03:15 ]]; }; then
+        if ((!light)) && { [[ $next != 03:15 ]] || ! jq -e 'length==6 and all(.[]; .==true)' "$STATE_DIR/daily.json" >/dev/null; }; then
             note '下次维护时间或项目与默认值不同，整机默认北京时间 03:15、六项全开'
         fi
     fi
@@ -251,11 +251,10 @@ audit_install() (
     fi
     same_file "${ROTATE%/*}/xray_manager_jobs" "$STAGE/jobs.std"
     if [[ -x $AGH_BIN || -e $AGH_UNIT ]]; then
-        agh_render_unit >"$STAGE/AdGuardHome.service"
-        same_file "$AGH_UNIT" "$STAGE/AdGuardHome.service"
-        if ! (agh_guard_unit) || [[ $(systemctl show -p WorkingDirectory --value AdGuardHome) != "$AGH_WORK" ]]; then
-            issue 'AdGuard Home 的服务单元或工作目录不匹配'
-        fi
+        if (agh_guard_unit); then
+            same=$((same+1))
+            [[ $(systemctl show -p WorkingDirectory --value AdGuardHome) == "$AGH_WORK" ]] || issue 'AdGuard Home 的工作目录不匹配'
+        else issue 'AdGuard Home 的服务单元不匹配'; fi
         if [[ ! -x $AGH_BIN || ! -f $AGH_CONF || ! -d $AGH_WORK/data ]] ||
            ! agh_check_as_user; then
             issue 'AdGuard Home 程序、配置或数据目录检查失败'
@@ -265,7 +264,7 @@ audit_install() (
         else
             agh_template | sed "s/__MANAGED_DOMAIN__/$DOMAIN/g" > "$STAGE/default-agh.yml"
             local diff_keys
-            if diff_keys=$(python3 -I - "$AGH_CONF" "$STAGE/default-agh.yml" 2>/dev/null <<'PY'
+            if diff_keys=$(python3 -I - "$AGH_CONF" "$STAGE/default-agh.yml" "${PUBLIC_DNS[@]}" 2>/dev/null <<'PY'
 @@file tools/audit_install.py
 PY
             ); then
@@ -319,7 +318,10 @@ PY
         [[ -L $path && -e $path && $path -ef /var/log/${t/_//} ]] || note "日志别名缺失或自定义  $path"
     done
     ui_title '计划任务与系统调优'
-    if daily_verify show; then daily_summary; audit_job_defaults "$light"; else issue '维护计划需要检查，请选 5 → 3'; fi
+    if t=$(daily_verify time inspect); then
+        daily_summary "$t"
+        audit_job_defaults "$light" "$t"
+    else issue '维护计划需要检查，请选 5 → 3'; fi
     tuning_audit || note '系统参数与推荐值有差异，菜单 5 → 4 可核对'
     if ((check_tls)); then ui_title '证书与交付结构'; fi
     if ((!light)) && [[ ! -s $CERT_DIR/.acme/active && -f $STATE_DIR/daily.json ]] && jq -e '.acme==true' "$STATE_DIR/daily.json" >/dev/null; then

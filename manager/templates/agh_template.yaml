@@ -50,7 +50,7 @@ dns:
   fallback_dns:
     - 9.9.9.10
     - 149.112.112.10
-    - 1.1.1.1
+    - ${fallback}
   ipset: []
   local_ptr_upstreams: []
   upstream_dns:

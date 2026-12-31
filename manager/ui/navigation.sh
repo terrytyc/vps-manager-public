@@ -225,7 +225,7 @@ ui_run() {
     )
     rc=$?
     set -e
-    if [[ -n $OVERVIEW_REQUEST ]] && declare -F overview_after_action >/dev/null; then
+    if [[ -n $OVERVIEW_REQUEST ]]; then
         overview_after_action "$OVERVIEW_REQUEST"
     fi
     if ((rc)) && [[ $* != 'service_action diagnose' && $* != 'service_action audit' && $* != 'xray_selfcheck' && $* != 'patrol_cli' ]]; then ui_danger "操作未完成（退出码 $rc），请核对以上提示。"; fi

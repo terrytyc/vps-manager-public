@@ -45,10 +45,8 @@ initial_read() {
         log '初装文件与所选部署模式不同，请返回重新选择。'
         return 1
     fi
-    defaults "${values[12]:-full}"
+    defaults "${values[12]:-full}" "${values[@]:4:5}"
     DOMAIN=${values[0]} ID=${values[1]} SID=${values[2]} PRIV=${values[3]}
-    P_VIS=${values[4]:-$P_VIS} P_REAL=${values[5]:-$P_REAL} P_TLS=${values[6]:-$P_TLS}
-    REAL_PATH=${values[7]:-$REAL_PATH} TLS_PATH=${values[8]:-$TLS_PATH}
     DOMAIN_STRATEGY=${values[9]:-$DOMAIN_STRATEGY}
     INSTALL_AGH_HASH=${values[10]} INSTALL_BARK_TOKEN=${values[11]}
     INSTALL_BARK_ENABLED=${values[16]}

@@ -1,13 +1,10 @@
 job_rotation() (
-    local f=${ROTATE%/*}/xray_manager_jobs tmp committed=0
-    if [[ -L $f || ( -e $f && ! -f $f ) ]]; then die '维护日志轮转文件路径异常'; fi
-    if [[ -e $f ]]; then
-        if ! job_rotation_managed "$f"; then
-            if [[ ${1:-} == ensure ]]; then log '保留自定义维护日志轮转文件。'; return 0; fi
-            die '已有同名或混合轮转配置，请先核对。'
-        fi
-        if [[ ${1:-} == ensure ]] && cmp -s "$f" <(render_job_rotation); then return 0; fi
-    fi
+    local f=${ROTATE%/*}/xray_manager_jobs tmp committed=0 version
+    version=$(job_rotation_version "$f") || die '维护日志轮转文件路径异常'
+    if [[ $version == custom ]]; then
+        if [[ ${1:-} == ensure ]]; then log '保留自定义维护日志轮转文件。'; return 0; fi
+        die '已有同名或混合轮转配置，请先核对。'
+    elif [[ $version == current && ${1:-} == ensure ]]; then return 0; fi
     tmp=$(mktemp -d "$WORK/rotation.XXXXXXXX") || return 1
     trap '
         [[ $tmp == "$WORK"/rotation.???????? ]] && rm -rf -- "$tmp"
@@ -145,7 +142,7 @@ ri_acme_install() {
 }
 
 component_agh_managed() {
-    if [[ -n ${AGH_UNIT:-} ]] && declare -F agh_guard_unit >/dev/null; then (agh_guard_unit) || return 1; fi
+    (agh_guard_unit) || return 1
     local bin=${AGH_BIN:-${AGH_CONF%/*}/AdGuardHome} data=${AGH_WORK:-${AGH_CONF%/*}} start
     [[ -f $bin && -x $bin && -f $AGH_CONF && -d $data && $(realpath -e "$data") == "$data" &&
        $(realpath -e "$bin") == "$bin" && $(realpath -e "$AGH_CONF") == "$AGH_CONF" ]] || return 1
@@ -206,22 +203,17 @@ ri_bark_revision() {
     [[ -n $revision ]] || die '未读到 Bark 状态，取消重装'
     printf '%s %s' "$state" "$revision"
 }
-# 组合操作已在外层调用 lock_edit。校验实际持有的管理锁和编辑版本，不再抢锁。
+# 外层 lock_edit 已核对版本，重装只确认仍持锁。
 ri_check_edit_lock() {
-    local fd=/proc/$BASHPID current
+    local fd=/proc/$BASHPID
     if [[ ! $fd/fd/9 -ef /run/lock/xray-manager.lock ]] ||
         ! grep -Eq '^lock:[[:space:]]+[0-9]+:[[:space:]]+FLOCK[[:space:]]+ADVISORY[[:space:]]+WRITE[[:space:]]' "$fd/fdinfo/9"; then
         die '重装前必须持有管理操作锁'
     fi
-    current=$(config_revision) || die '重装前无法核对配置版本'
-    [[ -n ${EDIT_REVISION:-} && $EDIT_REVISION == "$current" ]] || die '重装前配置已变化，请重新确认'
 }
-# require_v2 在重装子进程中读回了原参数。用锁内保留的候选端口核对一起发布的程序和配置。
+# 用本次下载的程序验证预览中的候选文件。
 ri_check_combined() (
     local dir=$1 main=$NG_MAIN bark=keep binary=''
-    local P_VIS=${ri_ports[0]} P_REAL=${ri_ports[1]} P_TLS=${ri_ports[2]}
-    install_candidate_check prepared "$setup"
-    [[ -n ${STAGE:-} ]] || return 0
     if ((core)); then
         xray_check "$dir/xray" "$STAGE/probe" || die '新版 Xray 未通过候选配置检查，未覆盖程序'
     fi
@@ -282,20 +274,22 @@ ri_clear_confirmed_update() {
     fi
 }
 reinstall_flow() (
-    local preview=0 ri_locked=0 defer_xray=0
+    local preview=0 defer_xray=0
     case ${1:-} in
-        --preview) preview=1; shift ;;
-        --locked) ri_locked=1; shift ;;
-        --locked-defer-xray) ri_locked=1 defer_xray=1; shift ;;
+        --preview) preview=1 ;;
+        --locked) ;;
+        --locked-defer-xray) defer_xray=1 ;;
+        *) die '重装模式无效' ;;
     esac
+    shift
     [[ $# == 5 && $* =~ ^[01](\ [01]){4}$ ]] || die '重装选项无效'
     local core=$1 web=$2 with_acme=$3 with_agh=$4 with_bark=$5
-    local confirm='' nginx_version='' running=0 dir cmd apt_dir='' agh_rev='' bark_rev='' agh_domain=''
+    local nginx_version='' running=0 dir cmd apt_dir='' agh_rev='' bark_rev='' agh_domain=''
     local -a deps=(sha256sum flock) reinstall_selected=()
-    if ((ri_locked)); then ri_check_edit_lock || return 1; fi
+    if ((!preview)); then ri_check_edit_lock || return 1; fi
     if ((!core && !web && !with_acme && !with_agh && !with_bark)); then return 0; fi
     if ((core || web || with_acme)); then
-        if ((!ri_locked)); then begin_edit || return 1; fi
+        if ((preview)); then begin_edit || return 1; fi
         if ((core)); then require_v2; else require_v2 site; fi
         deps+=(jq)
     fi
@@ -304,41 +298,38 @@ reinstall_flow() (
     if ((with_acme)); then reinstall_selected+=(acme.sh); fi
     if ((with_agh)); then reinstall_selected+=('AdGuard Home'); deps+=(realpath curl tar sort jq runuser); fi
     if ((with_bark)); then reinstall_selected+=(Bark); deps+=(curl jq ss systemctl python3 getent runuser); fi
-    if ((!ri_locked)); then
-        ui_row '已选组件' "${reinstall_selected[*]}"
-        if ((!preview)); then log '重装保留配置、应用数据、证书和计划任务。'; fi
-    fi
+    if ((preview)); then ui_row '已选组件' "${reinstall_selected[*]}"; fi
     if (( core )); then deps+=(curl unzip sort ss); fi
     if (( web )); then deps+=(apt-get apt-cache dpkg dpkg-query dpkg-deb ss realpath install); fi
     if (( with_acme )); then deps+=(curl tar sh sort); fi
     for cmd in "${deps[@]}"; do need "$cmd" || return 1; done
-    if ((!ri_locked && (core || web || with_acme))); then
+    if ((preview && (core || web || with_acme))); then
         log "目标域名 $DOMAIN。先验证候选程序，按自动备份策略保留所选组件的配置与数据。"
     fi
     if (( core )); then
         if systemctl is-active --quiet xray; then
             running=1
-            if ((!ri_locked)); then log "Xray 最新稳定版，即使同版本也覆盖。仅在程序或配置变更、有更新待应用时重启，已有连接会断开。"; fi
+            if ((preview)); then log "Xray 最新稳定版，即使同版本也覆盖。仅在程序或配置变更、有更新待应用时重启，已有连接会断开。"; fi
         elif ((preview)) && [[ -n ${STAGE:-} ]] && jq -e '.xray=="start"' "$STAGE/.plan.json" >/dev/null; then
             log "Xray 最新稳定版，即使同版本也覆盖。当前未运行，配置提交时按计划启动。"
-        elif ((!ri_locked)); then
+        elif ((preview)); then
             log "Xray 最新稳定版，即使同版本也覆盖。当前服务未运行，将保持停用。"
         fi
     fi
     if (( web )); then
         systemctl is-active --quiet nginx || die "Nginx 已停用。Debian 安装包可能自动启动服务，请改选其他单项或先手动启动 Nginx"
         nginx_version=$(ri_nginx_candidate) || return 1
-        if ((!ri_locked)); then
+        if ((preview)); then
             log "APT 将重装 nginx $nginx_version，保留配置。可能连带更新 nginx-common 和重启 Nginx，影响网站及关联服务。"
         fi
     fi
-    if ((with_acme && !ri_locked)); then
+    if ((with_acme && preview)); then
         log "acme.sh 3.1.8 覆盖主程序，补齐缺失插件。保留账户、证书、hook 与现有计划，不重启服务。"
     fi
     if ((with_agh)); then
         agh_rev=$(ri_agh_revision) || return 1
         if [[ $agh_rev == active\ * ]]; then agh_domain=$(agh_admin_data domain) || return 1; fi
-        if ((!ri_locked)); then
+        if ((preview)); then
             if [[ $agh_rev == active* ]]; then
                 log 'AdGuard Home 使用官方稳定版覆盖并重启，拒绝降级，DNS 解析会短暂中断。'
             else log 'AdGuard Home 使用官方稳定版覆盖，拒绝降级，保持服务停用。'; fi
@@ -346,21 +337,13 @@ reinstall_flow() (
     fi
     if ((with_bark)); then
         bark_rev=$(ri_bark_revision) || return 1
-        if ((!ri_locked)); then
+        if ((preview)); then
             if [[ $bark_rev == active* ]]; then
                 log '使用最新稳定版覆盖 Bark 程序并重启服务，保留注册数据，推送会短暂中断。'
             else log '使用最新稳定版覆盖 Bark 程序，保留注册数据和停用状态。'; fi
         fi
     fi
     if ((preview)); then return 0; fi
-    if ((!ri_locked)); then
-        ask confirm "输入 REINSTALL 确认，回车取消"
-        [[ $confirm == REINSTALL ]] || { ui_feedback '已取消，未覆盖安装。'; return 0; }
-        ui_report
-        if ((core)); then lock_edit; require_v2
-        elif ((web || with_acme)); then lock_edit; require_v2 site
-        else lock_manager; fi
-    fi
     dir=$(mktemp -d "$WORK/reinstall.XXXXXXXX")
     trap '
         if [[ $apt_dir =~ ^/var/tmp/xray-reinstall-apt\.[a-zA-Z0-9]{8}$ && -d $apt_dir && -O $apt_dir &&
@@ -401,7 +384,7 @@ reinstall_flow() (
             (( ! running )) || die "Xray 已停止，请重新确认计划"
         fi
     fi
-    if ((ri_locked)) && [[ -n ${ri_ports[0]:-} ]]; then ri_check_combined "$dir"; fi
+    if [[ -n ${STAGE:-} ]]; then ri_check_combined "$dir"; fi
     local -a cb_parts=()
     if ((core)); then cb_parts+=(xray); fi
     if ((web)); then cb_parts+=(nginx); fi

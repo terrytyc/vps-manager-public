@@ -33,17 +33,12 @@ batch_add() {
 batch_row() {
     [[ -n $2 ]] || return 0
     case $1 in
-        说明|异常) printf '%s\n' "$2" ;;
+        说明) printf '%s\n' "$2" ;;
         *) printf '%s　%s\n' "$1" "$2" ;;
     esac
 }
-batch_section() {
-    if ((printed)); then printf '\n'; fi
-    printf '【%s】\n' "$1"
-    printed=1
-}
 batch_summary() {
-    local style=$1 raw=$2 i kind note='' part printed=1
+    local style=$1 raw=$2 i kind note='' part
     if [[ $style == unchanged ]]; then
         ((${#batch_kinds[@]})) || return 1
         for kind in "${batch_kinds[@]}"; do [[ $kind == unchanged ]] || return 1; done
@@ -62,7 +57,7 @@ batch_summary() {
     batch_row 整机 "$note"
     batch_row 用时 "$((SECONDS-batch_start)) 秒"
     if [[ -n ${PATROL_REPORT:-} ]]; then
-        batch_section 健康巡检
+        printf '\n【健康巡检】\n'
         while IFS= read -r part; do
             case $part in
                 证书\ *) batch_row 证书 "剩余 ${part#证书 }" ;;
@@ -107,7 +102,7 @@ batch_notice() {
     notice_stamp=$(TZ=Asia/Shanghai date '+%F %T')
     if [[ ${3:-} == correction ]]; then origin+='更正'; fi
     sent=1
-    if declare -F light_installed >/dev/null && light_installed; then
+    if light_installed; then
         # 轻量维护只记本机结果。中断前未执行巡检时，不补查整机服务。
         local PATROL_REPORT=${PATROL_REPORT:-未执行}
         delivery=''
@@ -368,9 +363,8 @@ xm_process_changed() {
 }
 batch_xray_apply() {
     local mode=${1:-daily} rc=0 verified_cert=unknown verified_restart=none verified_service=unknown
-    local msg='' how=none problem note='' xm_manual_receipt='' xm_record_failed=0
+    local msg='' how=none problem note='' xm_record_failed=0
     local -a problems=()
-    if [[ $mode == manual ]]; then xm_manual_receipt=1; fi
     if [[ $DAILY_XRAY == true ]]; then msg="Xray $XM_CORE_RESULT"; fi
     if [[ $DAILY_GEO == true ]]; then msg+="${msg:+，}Geo $XM_GEO_RESULT"; fi
     if ((pending_retry)); then
@@ -391,7 +385,7 @@ batch_xray_apply() {
         elif ((os_pending)); then
             how=deferred; deferred=1; note+="${note:+，}Xray 随整机重启生效"
         elif [[ -e $CERT_DIR/.acme/xray.pending || -L $CERT_DIR/.acme/xray.pending ]] &&
-             ! { declare -F light_installed >/dev/null && light_installed; }; then
+             ! light_installed; then
             how=pending; problems+=('Xray 证书回调待重试')
         elif systemctl restart xray && sleep 3 && systemctl is-active --quiet xray &&
              { [[ -z $before_id ]] || xm_process_changed; }; then
@@ -508,7 +502,7 @@ batch_run() (
     fi
     locked=1
     phase=读取计划
-    if declare -F light_installed >/dev/null && light_installed; then batch_light=1; fi
+    if light_installed; then batch_light=1; fi
     if [[ $scope == os ]]; then
         daily_os_only
     else

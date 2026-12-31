@@ -11,16 +11,6 @@ import tempfile
 import time
 
 
-def public_bytes(data):
-    # Match the three release defaults in publishing/sync.py. Only compare in
-    # memory. Never insert local defaults into a downloaded or published file.
-    data = re.sub(rb'(?m)^(    local p path used=.* 18083) [0-9]{1,5} 53335 ', rb'\1 53335 ', data)
-    data = re.sub(rb'(?m)^        addr=\$\{addr:-(?:\d{1,3}\.){3}\d{1,3}\}$',
-                  b'        addr=' + b'$' + b'{addr:-8.8.8.8}', data)
-    return re.sub(rb'(?m)(^  fallback_dns:\n    - 9\.9\.9\.10\n    - 149\.112\.112\.10\n)'
-                  rb'    - (?:\d{1,3}\.){3}\d{1,3}$', rb'\g<1>    - 1.1.1.1', data)
-
-
 def sha(data):
     return hashlib.sha256(data).hexdigest()
 
@@ -126,8 +116,8 @@ def main(args):
     expected = match[1].decode()
     if op == 'compare':
         require(version(original) == extra[0], '脚本已变化，请退出并重新打开。')
-        same = expected in (sha(original), sha(public_bytes(original)))
-        print('same' if same else 'different', sha(original), expected)
+        before = sha(original)
+        print('same' if before == expected else 'different', before, expected)
         return
     new = candidate(Path(work) / 'release.sh', expected)
     if op == 'verify':

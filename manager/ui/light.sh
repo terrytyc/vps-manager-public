@@ -6,8 +6,8 @@ choose_mode() {
     ui_options 0 '返回上一级'
     ui_choice op
     case $op in
-        1) defaults full ;;
-        2) defaults light ;;
+        1) reset_profile full ;;
+        2) reset_profile light ;;
         *) return 1 ;;
     esac
 }
@@ -81,11 +81,11 @@ light_edit_endpoint() {
     apply_changes 0 0
 }
 light_plan() {
-    local entrance=$1 UI_FOCUS='' op observed has_jobs=0 configured_agh=0
+    local handover=''
+    local entrance=$1 UI_FOCUS='' op has_jobs=0 configured_agh=0
     local light_fw=1 light_tune=1 light_guard=1 light_jobs=1 replayed=0
     local -a UI_ITEMS=([0]=返回上一级 [1]='[✓] Xray（必选）' [2]='[✓] Geo 规则库（必选）'
                        [8]='编辑安装参数' [9]='预览并确认安装')
-    observed=$(install_read_components)
     if stack_plan_exists; then has_jobs=1 light_jobs=0; fi
     if [[ -x $AGH_BIN && -f $AGH_CONF ]]; then configured_agh=1 LIGHT_AGH=1; fi
     if ((has_saved)); then
@@ -137,7 +137,7 @@ light_plan() {
                 elif ((!LIGHT_AGH)) && [[ $DNS_JSON != "$(light_dns)" ]]; then
                     dns_agh_preflight planned || { ui_pause; continue; }
                 fi
-                STAGE='' install_candidate_check preview 1
+                STAGE='' install_candidate_check
                 ui_row 服务器 "$SERVER_IP" 'Vision 443'
                 ui_row 'TLS 目标' "$DOMAIN" 'TLS 1.3、X25519 和 HTTP/2 已通过'
                 ui_row '独立端口' "$(ui_ports)"
@@ -154,7 +154,6 @@ light_plan() {
                 if ! ui_action_confirm '确认应用轻量模式安装计划？' n; then continue; fi
                 (
                     lock_edit
-                    [[ $(install_read_components) == "$observed" ]] || die '已安装组件发生变化，请重新预览。'
                     light_apply deploy previewed
                 )
                 return ;;

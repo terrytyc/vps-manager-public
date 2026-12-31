@@ -119,7 +119,7 @@ overview_collect() {
     OVERVIEW=()
     if [[ -x $XRAY ]]; then xr=$("$XRAY" version 2>/dev/null | awk 'NR==1{print $2}') || xr=''; fi
     xray_state=$(service_display_state xray)
-    if declare -F light_installed >/dev/null && light_installed "$settings"; then
+    if light_installed "$settings"; then
         light=1 OVERVIEW[mode]=light OVERVIEW[nginx_state]=unknown
         OVERVIEW[server_ip]=$(jq -er '.SERVER_IP | strings | select(test("^[0-9A-Fa-f:.]{2,45}$"))' "$settings" 2>/dev/null) || OVERVIEW[server_ip]=待核对
     else
@@ -212,9 +212,9 @@ overview_render() {
     # 版本随正在运行的脚本交付，不读旧缓存或访问网络。
     if (("${UI_ROWS:-24}"<=24 && "${UI_COLS:-80}">=58)); then
         # 矮屏借用 UFW 右侧空栏，保留原有的两行实时网速。
-        hint="${hint:+$hint   }管理脚本  ${SCRIPT_VERSION:-待核对}"
+        hint="${hint:+$hint   }管理脚本  $SCRIPT_VERSION"
     else
-        ui_component '管理脚本' '当前版本' "${SCRIPT_VERSION:-待核对}"
+        ui_component '管理脚本' '当前版本' "$SCRIPT_VERSION"
     fi
     ui_component Xray "$(service_state_badge "${OVERVIEW[xray_state]:-unknown}")" "${OVERVIEW[xray_version]:-}"
     if ((!light)); then ui_component Nginx "$(service_state_badge "${OVERVIEW[nginx_state]:-unknown}")" "${OVERVIEW[nginx_version]:-}"; fi
@@ -272,10 +272,10 @@ overview_render() {
 ui_overview() {
     local OVERVIEW_STARTED=''
     local -A OVERVIEW=()
-    if [[ ${OVERVIEW_SAVE_LIVE:-0} == 1 ]] && declare -F overview_begin >/dev/null; then
+    if [[ ${OVERVIEW_SAVE_LIVE:-0} == 1 ]]; then
         OVERVIEW_STARTED=$(overview_begin "$STATE_DIR") || OVERVIEW_STARTED=''
     fi
     overview_collect || return 1
-    if [[ -n $OVERVIEW_STARTED ]] && declare -F overview_store >/dev/null; then overview_store || :; fi
+    if [[ -n $OVERVIEW_STARTED ]]; then overview_store || :; fi
     overview_render "${1:-}"
 }

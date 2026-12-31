@@ -38,7 +38,7 @@ overview_after_action() {
     local request=$1
     [[ -n $request && -f $request ]] || return 0
     rm -f -- "$request" 2>/dev/null || :
-    if declare -F overview_refresh >/dev/null && [[ -n ${STATE_DIR:-} && ! -e $STATE_DIR/uninstalled.json ]]; then
+    if [[ -n ${STATE_DIR:-} && ! -e $STATE_DIR/uninstalled.json ]]; then
         (overview_refresh) </dev/null >/dev/null 2>&1 || :
     fi
 }
@@ -52,7 +52,7 @@ cli_finish() {
         exec 9>&-
     fi
     speed_finish || :
-    if declare -F overview_stop >/dev/null; then overview_stop >/dev/null 2>&1 || :; fi
+    overview_stop >/dev/null 2>&1 || :
     overview_after_action "$WORK/.overview-refresh"
     trap '' HUP INT TERM
     rm -rf -- "$WORK" || :

@@ -107,7 +107,7 @@ patrol_agh_expected() {
 }
 patrol_agh() {
     local DOMAIN='' users='' light_settings=''
-    if declare -F light_installed >/dev/null && light_installed; then
+    if light_installed; then
         light_settings=$STATE_DIR/settings.json
     else
         users=$(agh_cert_users) || return 1
@@ -219,7 +219,7 @@ patrol_autostart() {
 patrol_run() {
     local patrol_count=0 patrol_unverified=0 patrol_errors='' patrol_notes='' patrol_mode=${1:-batch} days expiry
     local check_cert=0 light=0
-    if declare -F light_installed >/dev/null && light_installed; then light=1; fi
+    if light_installed; then light=1; fi
     PATROL_FAILED=0 PATROL_CRITICAL=0
     if config_apply_pending; then
         patrol_mark "$(config_apply_status)" 1

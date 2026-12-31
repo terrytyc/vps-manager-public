@@ -101,17 +101,17 @@ config_commit_exit() {
     fi
     exit "$rc"
 }
-# mode 0 编辑，1 安装或复用，2 显式手动恢复。
+# mode 0 编辑，1 安装或复用。
 # shellcheck disable=SC2034  # cfg_todo 通过 nameref 传给 config_apply_save。
 commit_config() (
-    local mode=$1 main=$NG_MAIN bark=keep check_fw=0 handover=0
+    local mode=$1 main=$NG_MAIN bark=keep check_fw=0 handover=${handover:-}
     local nglimit=${UNIT%/*}/nginx.service.d/override.conf ngrotate=${ROTATE%/*}/nginx
     local -A actions=() cfg_todo=()
     local tracking=0 retry=0 fw=none undo='' service_attempted=0 fw_attempted=0
     if [[ ${DEFER_FIREWALL:-0} == 0 ]]; then
         trap config_commit_exit EXIT
     fi
-    check_ports "$mode"
+    if [[ -z $handover ]]; then handover=0; check_ports; fi
     if ((mode==1)) && [[ ! -f $STAGE/unit ]]; then
         stage_services
         if ! is_light; then stage_bark; fi
@@ -161,11 +161,9 @@ commit_config() (
     local writes=$((changed || site_changed || bark_changed || unit_changed || main_changed || rotate_changed || state_changed || limit_changed || ngrotate_changed))
     if ((writes)); then
         local -a cb_parts=()
-        local cb_kind=edit
-        if ((mode==2)); then cb_kind=restore; fi
         read -r -a cb_parts <<<"${actions[@backup]}"
         if ((check_fw && ! ${DEFER_FIREWALL:-0})); then cb_parts+=(system); fi
-        cb_before "$cb_kind" "${cb_parts[@]}" || die '配置变更前备份失败，未提交'
+        cb_before edit "${cb_parts[@]}" || die '配置变更前备份失败，未提交'
         local CB_SKIP=1
         if ((mode==0 && !retry && !${DEFER_FIREWALL:-0} && !${CONFIG_APPLY_EXTERNAL:-0})) && is_light; then
             light_installed || die '原部署不是轻量模式，请使用模式切换入口。'
@@ -250,5 +248,5 @@ commit_config() (
         elif [[ $fw == existing ]]; then firewall_sync; fi
         if ((tracking)); then config_apply_finish "$fw"; fi
     fi
-    if ((changed || site_changed || bark_changed || main_changed || unit_changed || rotate_changed || state_changed || limit_changed || ngrotate_changed)); then log '配置提交完成'; fi
+    if ((writes)); then log '配置提交完成'; fi
 )

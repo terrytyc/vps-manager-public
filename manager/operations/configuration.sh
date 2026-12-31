@@ -117,17 +117,16 @@ describe_changes() {
     fi
     # 安装向导显式传入第三个参数。预览和按已保存参数修复还需检查开机启动及维护日志。
     if ((mode==1 && $#==2)); then
-        local svc jobs=${ROTATE%/*}/xray_manager_jobs
+        local svc rotation
         local -a startup=() services=(nginx xray)
         if is_light; then services=(xray); fi
         for svc in "${services[@]}"; do
             if ! service_autostart_enabled "$svc"; then startup+=("$svc"); fi
         done
-        if [[ -L $jobs || ( -e $jobs && ! -f $jobs ) ]]; then
-            die '维护日志轮转文件路径异常，请核对后再修复。'
-        elif [[ -f $jobs ]] && ! job_rotation_managed "$jobs"; then
+        rotation=$(job_rotation_version "${ROTATE%/*}/xray_manager_jobs") || die '维护日志轮转文件路径异常，请核对后再修复。'
+        if [[ $rotation == custom ]]; then
             log '保留自定义维护日志轮转文件。'
-        elif [[ ! -e $jobs ]] || ! render_job_rotation | cmp -s - "$jobs"; then
+        elif [[ $rotation != current ]]; then
             repair_rotation=1
             ui_row 将写入 '维护日志轮转' >&2
         fi
@@ -159,11 +158,15 @@ apply_changes() {
         if config_apply_pending; then config_apply_hint; return 1; fi
         (read_state "$STATE_DIR/settings.json"; save_state "$WORK/old-input")
         save_state "$WORK/new-input"
-        if jq -e -s '.[0]==.[1]' "$WORK/old-input" "$WORK/new-input" >/dev/null; then
-            ui_feedback '未修改配置。'
-            return 0
-        fi
-        if jq -e -s '.[0].P_VIS==.[1].P_VIS and .[0].P_REAL==.[1].P_REAL' "$WORK/old-input" "$WORK/new-input" >/dev/null; then QUIET_REALITY=1; fi
+        case $(jq -rs '
+            if .[0]==.[1] then "same"
+            elif .[0].P_VIS==.[1].P_VIS and .[0].P_REAL==.[1].P_REAL then "quiet"
+            else "ports" end' "$WORK/old-input" "$WORK/new-input") in
+            same) ui_feedback '未修改配置。'; return 0 ;;
+            quiet) QUIET_REALITY=1 ;;
+            ports) ;;
+            *) die '无法比较修改前后的配置。' ;;
+        esac
     fi
     if ! is_light; then check_domain_change; fi
     if ((mode)); then stage; else STAGE=$(mktemp -d "$WORK/config.XXXXXXXX"); render_all; fi
@@ -172,9 +175,8 @@ apply_changes() {
     if ! yesno "确认应用以上修改？"; then ui_feedback "已取消，原配置保持不变。"; return 0; fi
     ui_report
     lock_edit
-    if ! is_light; then check_domain_change; fi
-    config_apply_check_preview
     if ((repair_only)); then
+        config_apply_check_preview
         if ((repair_rotation)); then job_rotation || return 1; fi
         enable_proxy_services
         return 0
@@ -196,7 +198,8 @@ apply_changes() {
     if ((cert)); then
         log "接管或签发证书，失败时可通过证书菜单重试"
         if ((mode)); then DAILY_DEFER=1 issue_cert; else issue_cert; fi
+    elif ! is_light && ! cert_ready; then
+        log "注意：当前域名的正式证书尚未通过验证"
     fi
-    if ! is_light && ! cert_ready; then log "注意：当前域名的正式证书尚未通过验证"; fi
     exec 9>&-
 }

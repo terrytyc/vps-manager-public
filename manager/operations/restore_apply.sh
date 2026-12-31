@@ -1,22 +1,20 @@
 # 仅恢复组件时，只允许同步关联的受管端口。未启用 UFW 的机器维持原状。
 restore_port() {
-    local port=$1 status
+    local port=$1
     [[ $port =~ ^[1-9][0-9]{0,4}/(tcp|udp)$ && ${port%/*} -le 65535 ]] || return 1
     if [[ -n ${cb_host:-} ]] || ! type -P ufw >/dev/null; then
         ui_warn "未选择系统设置，未操作 UFW，请核对 $port。"
         return 0
     fi
-    if [[ -z ${CB_SVC[ports]:-} ]]; then
-        status=$(LC_ALL=C ufw status) || return 1
-        if [[ $status == 'Status: inactive'* ]]; then ui_warn "UFW 未开启，保持原状 $port"; return 0; fi
-        [[ $status == 'Status: active'* ]] || return 1
-    fi
+    if [[ -z $restore_ufw_status ]]; then restore_ufw_status=$(LC_ALL=C ufw status) || return 1; fi
+    if [[ $restore_ufw_status == 'Status: inactive'* ]]; then ui_warn "UFW 未开启，保持原状 $port"; return 0; fi
+    [[ $restore_ufw_status == 'Status: active'* ]] || return 1
     case ",${CB_SVC[ports]:-}," in *",$port,"*) return 0 ;; esac
     CB_SVC[ports]="${CB_SVC[ports]:+${CB_SVC[ports]},}$port"
 }
 cb_preflight() {
     local target=$1 cb_host tmp cb_service_scope override=${UNIT%/*}/nginx.service.d/override.conf
-    local f svc old new pair=0 item
+    local f svc old new pair=0 item h3=0 restore_ufw_status=''
     local -a plan=()
     shift
     cb_service_scope=" $* "
@@ -45,16 +43,17 @@ cb_preflight() {
         if ! diff -qr -- "$target$CONF" "$cb_host$CONF" >/dev/null 2>&1; then CB_SVC[xray]=restart; fi
         old=$(jq -rc '[.P_VIS,.P_REAL,.P_TLS]' "$cb_host$STATE_DIR/settings.json" 2>/dev/null) || old=''
         new=$(jq -rc '[.P_VIS,.P_REAL,.P_TLS]' "$target$STATE_DIR/settings.json") || return 1
-        if [[ $old != "$new" ]] || ufw_h3_changed xray_h3 "$cb_host$CONF" "$target$CONF"; then
+        if [[ $old == "$new" || ${restore_mode:-with-system} != with-system ]] &&
+           ufw_h3_changed xray_h3 "$cb_host$CONF" "$target$CONF"; then h3=1; fi
+        if [[ $old != "$new" ]] || ((h3)); then
             if [[ $old != "$new" ]]; then ui_row '独立端口' "${old:-未知} → $new"
             else ui_row '独立端口' 'TLS XHTTP 的 HTTP/3 监听将变化'; fi
             if [[ ${restore_mode:-with-system} == with-system ]]; then
                 CB_SVC[ufw]=1
             else
-                local number columns h3=0
-                if ufw_h3_changed xray_h3 "$cb_host$CONF" "$target$CONF"; then h3=1; fi
+                local number columns
                 columns=$(jq -nr --argjson h3 "$h3" --argjson a "${old:-[]}" --argjson b "$new" '
-                    [$a,$b][] | to_entries[] | select(.value!=null and .value!="0") |
+                    ($a, ($b | select(.!=$a))) | to_entries[] | select(.value!=null and .value!="0") |
                     select($a[.key]!=$b[.key] or (.key==2 and $h3==1)) |
                     (if $a[.key]!=$b[.key] then .value+"/tcp" else empty end),
                     (if .key==2 then .value+"/udp" else empty end)') || return 1
@@ -74,20 +73,19 @@ cb_preflight() {
         log '  证书将变更，仅重新加载运行中且引用该证书的服务。'
     fi
     if [[ $cb_service_scope == *' nginx '* ]]; then
-        for f in "$NG_MAIN" "$SITE" "$BARK_SITE"; do
-            if cb_svc_diff "$target$f" "$cb_host$f"; then CB_SVC[nginx]=reload; fi
-        done
+        if cb_svc_diff "$target$NG_MAIN" "$cb_host$NG_MAIN" || cb_svc_diff "$target$SITE" "$cb_host$SITE"; then
+            CB_SVC[nginx]=reload
+        fi
         if ufw_h3_changed site_h3 "$cb_host$SITE" "$target$SITE"; then
             if [[ ${restore_mode:-with-system} == with-system ]]; then CB_SVC[ufw]=1
             else restore_port 443/udp || return 1; fi
         fi
         # 组合恢复中，即使所选系统备份没有文件变化，反代增删仍会改变应放行的端口。
-        if cb_svc_diff "$target$BARK_SITE" "$cb_host$BARK_SITE" &&
-           { BARK_SITE=$target$BARK_SITE managed_bark || BARK_SITE=$cb_host$BARK_SITE managed_bark; }; then
-            if [[ ${restore_mode:-with-system} == with-system ]]; then
-                CB_SVC[ufw]=1
-            else
-                restore_port 65432/tcp || return 1
+        if cb_svc_diff "$target$BARK_SITE" "$cb_host$BARK_SITE"; then
+            CB_SVC[nginx]=reload
+            if BARK_SITE=$target$BARK_SITE managed_bark || BARK_SITE=$cb_host$BARK_SITE managed_bark; then
+                if [[ ${restore_mode:-with-system} == with-system ]]; then CB_SVC[ufw]=1
+                else restore_port 65432/tcp || return 1; fi
             fi
         fi
         if cb_svc_diff "$target$override" "$cb_host$override"; then CB_SVC[daemon]=1; CB_SVC[nginx]=restart; fi

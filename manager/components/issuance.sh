@@ -252,10 +252,8 @@ check_acme() (
         ui_row 域名 "$name" EC-384
         ui_row 证书部署 "交付路径与回调一致"
     else log "ACME $name (EC-384) 证书、交付路径与回调一致"; fi
-    if declare -F cert_expiry_text >/dev/null; then
-        if [[ ${UI_VIEW:-0} == 1 ]]; then ui_row 证书到期 "$(cert_expiry_text)"
-        else log "证书到期  $(cert_expiry_text)"; fi
-    fi
+    if [[ ${UI_VIEW:-0} == 1 ]]; then ui_row 证书到期 "$(cert_expiry_text)"
+    else log "证书到期  $(cert_expiry_text)"; fi
     next=$(cert_renew_epoch "$name") || die '续期时间异常、已错过日检窗口或晚于证书到期，请核对 ACME 记录'
     if when=$(TZ=Asia/Shanghai date -d "@$next" '+%F %T' 2>/dev/null); then
         if [[ ${UI_VIEW:-0} == 1 ]]; then ui_row 续期窗口 "$when" '北京时间 · 当前记录'

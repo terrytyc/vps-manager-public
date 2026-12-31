@@ -109,8 +109,9 @@ agh_guard_unit() {
     drops=$(systemctl show -p DropInPaths --value AdGuardHome) || die '无法核对 AdGuard Home 服务覆盖设置'
     [[ $fragment == "$AGH_UNIT" && -z $drops ]] || die '检测到其他 AdGuard Home 服务或自定义覆盖设置，停止操作'
 }
-# 仅为首次创建配置渲染模板。已部署和保留的用户配置原样复用。
+# 初装时传入随机备用 DNS，自检使用固定模板。
 agh_template() {
+    local fallback=${1:-${PUBLIC_DNS[0]}}
     if [[ ${MODE:-full} == light ]]; then
         agh_template_base | sed -e 's/0\.0\.0\.0:3000/127.0.0.1:3000/' \
             -e '/^  bind_hosts:$/,+1s/0\.0\.0\.0/127.0.0.1/' \
@@ -226,7 +227,7 @@ agh_new_config() (
     [[ ! -e $AGH_CONF && ! -L $AGH_CONF ]] || die 'AdGuard Home 配置已存在，未创建账号。'
     [[ ! -L $STATE_DIR && ! -L $f && ( ! -e $f || -f $f ) ]] || die '初始凭据文件路径异常，未创建账号。'
     agh_prepare_initial_account digest generated
-    agh_template | sed "s/__MANAGED_DOMAIN__/$DOMAIN/g" | while IFS= read -r line; do
+    agh_template "$(public_dns)" | sed "s/__MANAGED_DOMAIN__/$DOMAIN/g" | while IFS= read -r line; do
         printf '%s\n' "${line/__ADMIN_HASH__/$digest}"
     done | profile_agh_render >"$WORK/agh.yml" || die '生成 AdGuard Home 配置失败。'
     # 先发布仅 root 可读的随机凭据，避免配置已生效却无法取回密码。
@@ -398,7 +399,7 @@ agh_show_version() {
 agh_action() {
     local bin=$AGH_BIN
     case "$1" in
-        agh-3)
+        update)
             local state hint='短时间内可能中断解析。' DOMAIN=${DOMAIN:-}
             [[ -x $bin && -s $AGH_CONF ]] || die '请先安装 AdGuard Home 并检查配置。'
             if ! xray_absent_for_apps; then require_v2; fi
@@ -412,11 +413,11 @@ agh_action() {
             run_checked '更新 AdGuard Home' agh_update_checked "$state" || return 1
             if [[ $state == active ]]; then agh_wait; else log 'AdGuard Home 保持停止。'; fi
             agh_show_version "$bin" ;;
-        agh-4|agh-5|agh-6)
+        service-[1-3])
             local action=start verb=启动 hint='' DOMAIN=${DOMAIN:-}
             [[ -x $bin && -s $AGH_CONF ]] || die '请先安装 AdGuard Home 并检查配置。'
-            if [[ $1 == agh-5 ]]; then action=restart; verb=重启; hint='解析会短暂中断。'
-            elif [[ $1 == agh-6 ]]; then action=stop; verb=临时停止; hint='本机 DNS 和管理面板将不可用，保留开机启动设置和受管放行规则。'; fi
+            if [[ $1 == service-3 ]]; then action=restart; verb=重启; hint='解析会短暂中断。'
+            elif [[ $1 == service-2 ]]; then action=stop; verb=临时停止; hint='本机 DNS 和管理面板将不可用，保留开机启动设置和受管放行规则。'; fi
             if [[ $action == stop ]]; then dns_agh_preflight || { ui_feedback '已取消停止 AdGuard Home。'; return 0; }; fi
             yesno "$verb AdGuard Home？$hint" n || { ui_feedback '已取消，服务状态未改变。'; return 0; }
             ui_report

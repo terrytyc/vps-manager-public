@@ -74,7 +74,7 @@ guard_cli() {
     case $result in
         same) log '安全防护已核对'; return 0 ;;
         change)
-            if declare -F overview_note_action >/dev/null; then overview_note_action write; fi
+            overview_note_action write
             guard_before '' "$@" || return 1 ;;
         *) die '防护操作预检失败' ;;
     esac

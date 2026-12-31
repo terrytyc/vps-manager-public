@@ -24,7 +24,9 @@ cb_svc_acme() (
         die 'ACME 续期回调与管理脚本不匹配。'
 )
 cb_svc_agh() (
-    local cb_host=$1 target=$2 cert=$3 tmp=$4 name=${5:-}
+    # 第五项只传入本轮已在同一证书目录核验过的站点域名。
+    local cb_host=$1 target=$2 cert=$3 tmp=$4 checked_domain=${5:-}
+    local name=$checked_domain
     mkdir -p "$tmp/agh" || exit 1
     # 用副本做配置自检，不让检查程序升级或重写待恢复的 YAML。
     if ! python3 -I -c 'import yaml' >/dev/null 2>&1; then
@@ -52,7 +54,8 @@ PY
             name=$(SITE=$cb_host$SITE CERT_DIR=$cert site_cert_domain) ||
                 die 'AdGuard Home 未指定域名，无法确认受管站点域名。'
         fi
-        [[ -n $name ]] && cert_ready "$cert" "$name" || die 'AdGuard Home 域名与证书不匹配，请同时选择对应的证书。'
+        [[ -n $name ]] && { [[ $name == "$checked_domain" ]] || cert_ready "$cert" "$name"; } ||
+            die 'AdGuard Home 域名与证书不匹配，请同时选择对应的证书。'
         printf '%s\n' "$name" >"$tmp/agh-host" || exit 1
     fi
     if [[ ${6:-} == seed ]]; then return 0; fi
@@ -281,11 +284,12 @@ cb_svc_validate() (
             validate_settings fields || exit 1
             cb_check_site "$site" || exit 1
         fi
-        cert_ready "$cert" "$DOMAIN" || die '证书、私钥、有效期或域名不匹配，请选择配套的证书与 ACME。'
-        site_domain=$DOMAIN
         if [[ $cb_service_scope == *' acme '* ]]; then
             cb_svc_acme "$cert" "$target${ACME%/*}" || exit 1
+        else
+            cert_ready "$cert" "$DOMAIN" || die '证书、私钥、有效期或域名不匹配，请选择配套的证书与 ACME。'
         fi
+        site_domain=$DOMAIN
         if [[ $cb_service_scope == *' xray '* ]]; then
             rotations+=("$ROTATE")
             cb_svc_xray "$cb_host" "$x" "$cert" "$tmp" "$site" "$cb_service_scope" || exit 1

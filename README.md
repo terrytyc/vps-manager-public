@@ -49,14 +49,14 @@ wget -nc https://github.com/terrytyc/vps-manager-public/releases/latest/download
 | 你具备的条件 | 推荐模式 | 默认入口 |
 | --- | --- | --- |
 | 自有域名已解析到 VPS，公网可访问 TCP 80 | **完整模式** | TCP 443 共享网站、Vision、REALITY XHTTP 和 TLS XHTTP。可另开独立端口。 |
-| 有 VPS 公网 IP 和一个获准使用的外部 HTTPS 目标 | **轻量模式** | TCP 443 仅用于 Vision，TCP 6666 用于 REALITY XHTTP。无需本机网站或证书。 |
+| 有 VPS 公网 IP 和一个获准使用的外部 HTTPS 目标 | **轻量模式** | TCP 443 仅用于 Vision，随机独立端口用于 REALITY XHTTP。无需本机网站或证书。 |
 
 轻量模式的客户端连接 VPS 的 IP。目标站点须由你管理或明确授权用于此用途，且支持 TLS 1.3、X25519 和 HTTP/2。详见[安装参数与模式切换](manager/README.md)。
 
 安装可能变更防火墙、服务、系统参数和计划任务。**先备份数据，确认云控制台可用，并保留当前 SSH 会话。** 已安装的服务器请参阅[更新管理脚本](manager/README.md#更新管理脚本)。
 
 1. 进入 **1 → 1 → 1** 一键部署，或进入 **1 → 1 → 3** 自选组件。
-2. 选择模式。初次使用可选“随机生成身份与密钥”，按提示填写地址。也可手填，或按 [完整模式](manager/vps-install.example.json) 或 [轻量模式](manager/vps-install.light.example.json) 的示例准备配置文件。
+2. 选择模式。初次使用默认选中“随机生成身份、密钥、端口和路径”，按提示填写地址。也可手填，或按 [完整模式](manager/vps-install.example.json) 或 [轻量模式](manager/vps-install.light.example.json) 的示例准备配置文件。
 3. 核对预览中的服务、端口和维护计划，再确认安装。启用系统更新后，维护任务可能重启整机。
 
 ## 验证

@@ -1,10 +1,12 @@
 daily_summary() {
-    local t
-    daily_edit_load || return 1
-    if t=$(daily_checked_time); then
+    local t=${1:-} rc=0
+    # 安装自检已核过计划与组件，传入实际下次时间；空值表示未启用。
+    if (($# == 0)) || [[ -n $t ]]; then daily_edit_load || return 1; fi
+    if (($# == 0)); then t=$(daily_checked_time) || rc=$?; fi
+    if ((rc==2)); then log '每日计划待核对，请在 5 → 3 → 2 检查计划。'
+    elif [[ -n $t ]]; then
         log "下次维护北京时间 $t  $(daily_items)"
         if [[ $DAILY_OS == true ]]; then log '系统要求重启时，统一在维护结束后重启。'; fi
-    elif [[ $? == 2 ]]; then log '每日计划待核对，请在 5 → 3 → 2 检查计划。'
     else log '每日维护未启用'; fi
 }
 # 选项、确认和实际切换共用同一组名称与开关。
@@ -26,7 +28,7 @@ daily_switch_info() {
 daily_pick_items() {
     local UI_FOCUS='' op number key label mark last=8
     local -a UI_ITEMS=([0]=取消并返回 [9]=预览并确认)
-    if declare -F light_installed >/dev/null && light_installed; then last=6; fi
+    if light_installed; then last=6; fi
     while :; do
         for ((number=3;number<=last;number++)); do
             daily_switch_info "$number" label key
@@ -62,7 +64,7 @@ daily_toggle() {
     old=${!key}
     if [[ $old == true ]]; then new=false; else new=true; fi
     if [[ $new == true && ( $key == DAILY_ACME || $key == DAILY_BARK ) ]] &&
-        declare -F light_installed >/dev/null && light_installed; then
+        light_installed; then
         ui_feedback '轻量模式不支持此维护项目。'; return 0
     fi
     if [[ $new == true ]]; then daily_require_installed "$key" || return 1; fi
@@ -116,7 +118,7 @@ daily_ui() {
     while :; do
         ui_page '系统维护 > 自动更新计划'
         light=0
-        if declare -F light_installed >/dev/null && light_installed; then light=1; fi
+        if light_installed; then light=1; fi
         editable=1
         if ! daily_edit_load; then
             editable=0

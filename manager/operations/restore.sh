@@ -222,19 +222,22 @@ cb_restore() (
     elif [[ $retry == daily ]]; then
         ui_row '待重试' '每日维护计划'
     elif ((fresh)); then
-        stack_check_settings "$src$STATE_DIR/settings.json" || die '恢复点管理配置无效'
         (
-            read_state "$src$STATE_DIR/settings.json" || exit 1
+            stack_check_settings "$src$STATE_DIR/settings.json" || die '恢复点管理配置无效'
+            local site_domain=''
             if [[ $MODE == light ]]; then cb_light_inbounds "$src" "$tmp" " $* " || exit 1
-            else cb_check_site "$src$SITE" || exit 1; fi
+            else
+                cb_check_site "$src$SITE" || exit 1
+                cb_svc_acme "$src$CERT_DIR" "$src${ACME%/*}" || exit 1
+                site_domain=$DOMAIN
+            fi
             if [[ " $* " == *' agh '* ]]; then
-                cb_svc_agh "$cb_host" "$src" "$src$CERT_DIR" "$tmp" "$DOMAIN" seed || exit 1
+                cb_svc_agh "$cb_host" "$src" "$src$CERT_DIR" "$tmp" "$site_domain" seed || exit 1
             fi
             if [[ " $* " == *' bark '* ]]; then
                 [[ -s $src$BARK_DATA/bark.db ]] || die 'Bark 设备注册库缺失或为空，请更换备份。'
                 ( STATE_DIR=$src$STATE_DIR; notify_read local ) || die 'Bark 通知设置异常。'
             fi
-            if [[ $MODE != light ]]; then cb_svc_acme "$src$CERT_DIR" "$src${ACME%/*}" || exit 1; fi
         ) || die '恢复所需的组件配置校验失败'
         if [[ " $cb_diff " == *' system '* ]]; then
             cb_svc_system "$cb_host" "$src" >"$tmp/sys-values" || die '系统参数校验失败'

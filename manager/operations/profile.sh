@@ -1,8 +1,8 @@
 # 仅从本机已保存的管理参数导出。原始凭据走管道，错误不附带文件内容。
 profile_collect() {
-    local stack=$STATE_DIR/stack.json installed=false agh_hash='' agh_dns=null xray_dns security maintenance tuning
+    local stack=$STATE_DIR/stack.json installed=false agh_json='{}' xray_dns security maintenance tuning
     local bn_enabled=false bn_token='' bn_custom='' bn_use_default=false
-    export -n agh_hash agh_dns xray_dns security maintenance tuning bn_token bn_custom
+    export -n agh_json xray_dns security maintenance tuning bn_token bn_custom
     profile_part='AdGuard Home 账号和 DNS'
     # 分项卸载保留 YAML，临时停止则保留程序和单元。组件缺件时不能推断为停用。
     if [[ -e $AGH_BIN || -L $AGH_BIN || -e $AGH_UNIT || -L $AGH_UNIT ]]; then
@@ -18,9 +18,10 @@ profile_collect() {
         # AdGuard Home 可独立重写文件。账号和 DNS 必须取自同一份配置。
         local snapshot=$WORK/initial-agh.yaml
         install -m 0600 -- "$AGH_CONF" "$snapshot" || return 1
-        agh_hash=$(AGH_CONF=$snapshot profile_agh_hash) && [[ -n $agh_hash ]] || return 1
-        agh_dns=$(AGH_CONF=$snapshot profile_agh_dns_json) && [[ $agh_dns != null ]] || return 1
-        cmp -s -- "$AGH_CONF" "$snapshot" || return 1
+        if ! agh_json=$(AGH_CONF=$snapshot profile_agh_read) || ! agh_config_safe || ! cmp -s -- "$AGH_CONF" "$snapshot"; then
+            rm -f -- "$snapshot"
+            return 1
+        fi
         rm -f -- "$snapshot" || return 1
     fi
     profile_part='Bark 通知'
@@ -41,16 +42,17 @@ profile_collect() {
     # 固定字段顺序。独立端口的 0、空列表以及 false 都是有效状态。
     printf '%s\n' "$MODE" "$DOMAIN" "$SERVER_IP" "$ID" "$SID" "$PRIV" \
         "$P_VIS" "$P_REAL" "$P_TLS" "$REAL_PATH" "$TLS_PATH" "$DOMAIN_STRATEGY" \
-        "$agh_hash" "$bn_token" "$bn_enabled" "$agh_dns" "$xray_dns" "$security" "$maintenance" "$tuning" \
+        "$bn_token" "$bn_enabled" "$agh_json" "$xray_dns" "$security" "$maintenance" "$tuning" \
         "$LAST_P_VIS" "$LAST_P_REAL" "$LAST_P_TLS" "$TLS_WAS_DISABLED" |
         jq -enR '
         def last_port: if .=="" then null else tonumber end;
-        [inputs] | select(length==24) |
+        [inputs] | select(length==23) |
         . as [$mode, $site, $ip, $identity, $short, $key, $vision, $reality, $tls,
-              $realpath, $tlspath, $strategy, $hash, $device, $enabled, $agh, $dns,
+              $realpath, $tlspath, $strategy, $device, $enabled, $agh_json, $dns,
               $guard, $plan, $tuning, $last_vision, $last_reality, $last_tls, $tls_disabled] |
+        ($agh_json|fromjson) as $agh |
         (if $mode=="light" then
-            {mode:$mode,server_ip:$ip,reality_target:$site,adguard_home:($hash!=""),
+            {mode:$mode,server_ip:$ip,reality_target:$site,adguard_home:($agh|has("agh_password_hash")),
              tls_was_disabled:(if $last_tls!="" then $tls_disabled=="1" else null end)}
          else {domain:$site,tls_port:($tls|tonumber),
                bark_token:$device,bark_enabled:($enabled|fromjson)} end) +
@@ -58,8 +60,8 @@ profile_collect() {
          reality_port:($reality|tonumber),reality_path:$realpath,tls_path:$tlspath,domain_strategy:$strategy,
          last_vision_port:($last_vision|last_port),last_reality_port:($last_reality|last_port),
          last_tls_port:($last_tls|last_port)} +
-        (if $hash!="" then {agh_password_hash:$hash} else {} end) +
-        {adguard_dns:($agh|fromjson),xray_dns:($dns|fromjson),security:($guard|fromjson),
+        $agh +
+        {xray_dns:($dns|fromjson),security:($guard|fromjson),
          maintenance:($plan|fromjson),tuning:($tuning|fromjson)} | with_entries(select(.value!=null))'
 }
 

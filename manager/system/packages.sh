@@ -56,7 +56,7 @@ bootstrap() {
     done
     if ! python3 -c 'import yaml' >/dev/null 2>&1; then miss=1; fi
     if ((miss)); then dependencies; fi
-    STAGE='' install_candidate_check prepared 1
+    if [[ -z ${handover:-} ]]; then STAGE='' install_candidate_check; fi
     install -d -m 755 "$BASE" "$SHARE"
     if ! is_light; then install -d -m 755 /etc/nginx/conf.d; fi
     install -d -m 700 "$STATE_DIR"

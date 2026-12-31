@@ -73,7 +73,7 @@ daily_light_defaults() {
 }
 daily_check_mode() {
     # 重装预检针对目标组件，发布前可能还没有 settings.json、程序或服务单元。
-    if [[ ${1:-} != light ]] && ! { declare -F light_installed >/dev/null && light_installed; }; then return 0; fi
+    if [[ ${1:-} != light ]] && ! light_installed; then return 0; fi
     if [[ $DAILY_ACME == true || $DAILY_BARK == true ]]; then
         log '轻量模式不支持 ACME 和 Bark 维护，请用 --schedule HH:MM all 或指定项目修复。'
         return 1
@@ -99,7 +99,7 @@ daily_load() {
             [.os,.agh,.xray,.geo,.acme,(.bark // false)] | map(tostring) | join(" ")' "$f" 2>/dev/null) ||
             { log '每日维护设置格式错误，保留原文件'; return 1; }
         read -r DAILY_OS DAILY_AGH DAILY_XRAY DAILY_GEO DAILY_ACME DAILY_BARK <<<"$row"
-    elif declare -F light_installed >/dev/null && light_installed; then
+    elif light_installed; then
         daily_light_defaults
     fi
 }
@@ -144,7 +144,7 @@ daily_require_installed() {
             [[ -x $XRAY && -f $UNIT ]] && return 0
             target=Xray ;;
         DAILY_AGH)
-            if declare -F light_installed >/dev/null && light_installed && [[ ! -s $AGH_CONF ]]; then
+            if light_installed && [[ ! -s $AGH_CONF ]]; then
                 log '轻量模式维护需要已部署的本机 AdGuard Home，请核对配置或关闭该项目。'
                 return 1
             fi
@@ -312,7 +312,8 @@ daily_verify() (
     if [[ $mode == inspect || ${1:-} == time ]]; then daily_check_mode plan || return 1
     else daily_check_mode "${1:-}" || return 1; fi
     if daily_enabled; then
-        if [[ ! -s $STATE_DIR/daily.json ]] || ! at=$(xm_schedule_time); then
+        # 已排除旧系统表，从同一份 root 表核对时间与任务行。
+        if [[ ! -s $STATE_DIR/daily.json ]] || ! at=$(daily_cron time 3<"$dir/before"); then
             log '统一维护计划缺失或异常，请用菜单 5 → 3 → 2 检查'; return 1
         fi
         prior=$(tail -n 1 "$dir/before.managed") || return 1
@@ -504,7 +505,7 @@ set_schedule() {
             esac
         done
     elif [[ $selected == all ]]; then
-        if declare -F light_installed >/dev/null && light_installed; then daily_light_defaults || return 1
+        if light_installed; then daily_light_defaults || return 1
         else DAILY_OS=true DAILY_AGH=true DAILY_XRAY=true DAILY_GEO=true DAILY_ACME=true DAILY_BARK=true; fi
     elif ! daily_enabled; then
         die '所有维护项目均已关闭，请先选择需要启用的项目'
