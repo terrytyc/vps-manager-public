@@ -1,0 +1,82 @@
+name: 验证和发布
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      matrix:
+        suite: [cloud, extra]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: 准备测试依赖
+        run: |
+          if ! (command -v jq && /usr/bin/python3 -IB -c 'import yaml'); then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends jq python3-yaml
+          fi
+      - name: 构建和离线回归
+        if: matrix.suite == 'cloud'
+        run: /usr/bin/python3 -IB manager/tests/cloud-check.py
+      - name: 安装、恢复、维护和防护专项
+        if: matrix.suite == 'extra'
+        run: |
+          for test in install-links restore-links solo-links maintenance-feedback guard-integration; do
+            bash "manager/tests/$test.sh"
+          done
+
+  release:
+    needs: check
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && !github.event.deleted
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    concurrency:
+      group: release-main
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: 构建单文件和校验文件
+        run: |
+          /usr/bin/python3 -B manager/build.py
+          cd manager/dist
+          bash -n config_xray.sh
+          bash config_xray.sh --help >/dev/null
+          sha256sum config_xray.sh >config_xray.sh.sha256
+      - name: 发布当前主分支
+        working-directory: manager/dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="public-${GITHUB_SHA:0:12}"
+          head=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
+          if [[ $head != "$GITHUB_SHA" ]]; then
+            echo '主分支已有更新，跳过旧提交。'
+            exit 0
+          fi
+          if ! gh release view "$tag" >/dev/null 2>&1; then
+            gh release create "$tag" --target "$GITHUB_SHA" --title "$tag" --draft \
+              --notes "由仓库提交 $GITHUB_SHA 构建。下载脚本后请核对 SHA-256。"
+          fi
+          test "$(gh release view "$tag" --json targetCommitish --jq .targetCommitish)" = "$GITHUB_SHA"
+          if [[ $(gh release view "$tag" --json isDraft --jq .isDraft) == true ]]; then
+            gh release upload "$tag" config_xray.sh config_xray.sh.sha256 --clobber
+            gh release edit "$tag" --draft=false --latest
+          fi
+          gh release download "$tag" --dir verify
+          cmp config_xray.sh verify/config_xray.sh
+          cmp config_xray.sh.sha256 verify/config_xray.sh.sha256

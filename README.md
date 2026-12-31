@@ -89,4 +89,19 @@ bash manager/dist/config_xray.sh --help
 
 构建器会打印 SHA-256 摘要。部署时只需传输生成的 `manager/dist/config_xray.sh`。首次安装时，确认 `/root/config_xray.sh` 不存在，再将生成文件放到该路径，设为 root 所有、权限 0700，运行 `bash /root/config_xray.sh`。
 
+## 开发与发布
+
+本仓库直接维护源码、测试和发行工作流。使用 Linux 普通用户，在仓库根目录运行以下离线检查。需要 Bash、Python 3.11 或更高版本、PyYAML、jq、OpenSSL 和常用 GNU 工具。
+
+```bash
+python3 -IB manager/tests/cloud-check.py
+for test in install-links restore-links solo-links maintenance-feedback guard-integration; do
+  bash "manager/tests/$test.sh" || exit 1
+done
+```
+
+上述检查使用临时目录和模拟服务。不要批量执行整个测试目录。标记为实机、网络隔离或破坏性的用例需要单独准备实验机，部分会修改服务或卸载组件。
+
+[验证和发布](.github/workflows/release.yml) 在拉取请求和主分支上运行离线检查。只有主分支的当前提交通过检查后才会生成正式发行版。标签使用 `public-` 加提交号前 12 位，安装脚本版本取决于实际构建内容。仅文档或测试更新时，发布标签可以变化，脚本版本保持不变。
+
 更多操作见[管理指南](manager/README.md)。项目采用 [MIT 许可证](LICENSE)。各项外部组件遵循各自的许可证。

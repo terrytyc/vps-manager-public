@@ -19,3 +19,10 @@ id_*
 *.bak
 *.tar*
 *.zip
+# Machine-specific access and local test output
+/.codex/
+/manager/tools/*_ssh.py
+/manager/tests/*-ssh-test.py
+/连接资料/
+*.der
+*.tgz
