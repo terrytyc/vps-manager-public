@@ -44,12 +44,13 @@ def candidate(path, expected):
 
 
 def guard_enabled(policy, unit):
-    if not os.path.lexists(policy):
-        require(not os.path.lexists(unit), '防护单元存在但缺少策略，请先核对安全防护。')
-        return False
-    obj = json.loads(read_file(policy))
-    require(isinstance(obj, dict) and isinstance(obj.get('installed'), bool), '安全防护状态异常。')
-    return obj['installed']
+    installed = False
+    if os.path.lexists(policy):
+        obj = json.loads(read_file(policy))
+        require(isinstance(obj, dict) and isinstance(obj.get('installed'), bool), '安全防护状态异常。')
+        installed = obj['installed']
+    require(installed or not os.path.lexists(unit), '防护单元与安装状态不一致，请先核对安全防护。')
+    return installed
 
 
 def sync_guard(target):
@@ -57,7 +58,7 @@ def sync_guard(target):
         try:
             result = subprocess.run(['/bin/bash', str(target), '--guard', op], stdin=subprocess.DEVNULL,
                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=180)
-        except (OSError, subprocess.TimeoutExpired):
+        except (OSError, subprocess.TimeoutExpired, KeyboardInterrupt):
             return False
         if result.returncode:
             return False
@@ -86,23 +87,20 @@ def commit(target, backup, policy, unit, original, new):
     st = backup.lstat()
     require(stat.S_ISDIR(st.st_mode) and st.st_uid == os.geteuid() and not st.st_mode & 0o022,
             '脚本备份目录异常，未更新。')
-    staged = save(target.parent, '.manager-new-', new)
-    try:
+    # 先在正式脚本所在文件系统备好回滚文件。防护检查失败时无需再分配写入空间。
+    with tempfile.TemporaryDirectory(dir=target.parent, prefix='.manager-update-') as work:
+        staged = save(work, 'new-', new)
+        if enabled:
+            restore = save(work, 'old-', original)
         prefix = time.strftime('config_xray.sh.%Y%m%d-%H%M%S.', time.gmtime())
         saved = save(backup, prefix, original, '.bak')
         print('  旧版备份  ' + str(saved), flush=True)
         require(read_file(target) == original, '正式脚本已变化，未替换。')
         os.replace(staged, target)
         if enabled and not sync_guard(target):
-            restore = save(target.parent, '.manager-restore-', original)
-            try:
-                os.replace(restore, target)
-            finally:
-                restore.unlink(missing_ok=True)
+            os.replace(restore, target)
             require(sync_guard(target), '已恢复旧脚本，但防护复查失败，请立即核对安全防护。')
             raise SystemExit('新版防护同步或检查失败，已恢复旧脚本及防护。')
-    finally:
-        staged.unlink(missing_ok=True)
 
 
 def main(args):

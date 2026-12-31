@@ -20,7 +20,9 @@ agh_admin_show() {
             done
             if [[ $state == paused ]]; then ui_row '恢复运行' '可通过 3 → 5 启动。'
             elif [[ $state != active ]]; then ui_warn '服务未运行，可通过 3 → 5 启动。'; fi
-            log '请通过 HTTPS 或 SSH 隧道登录。可在 3 → 4 查看账号或重置密码。' ;;
+            local access='HTTPS 或 SSH 隧道'
+            if light_installed; then access='SSH 隧道'; fi
+            log "请通过 ${access}登录。可在 3 → 4 查看账号或重置密码。" ;;
         2)
             target=$(agh_admin_data domain) || return 1
             ask target '查询域名（A 记录，0 返回）'

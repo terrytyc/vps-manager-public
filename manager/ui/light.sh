@@ -15,8 +15,8 @@ light_ip_ui() {
     local address=$SERVER_IP
     if [[ -z $address ]]; then address=$(light_endpoint detect) || return 1; fi
     ask address '客户端连接的服务器公网 IP（NAT 主机请手填）'
-    if [[ -n $address ]] && light_endpoint ip "$address"; then SERVER_IP=$address
-    else ui_warn '请提供有效的 IPv4 或 IPv6 地址。'; fi
+    if [[ -n $address ]] && light_endpoint ip "$address" 2>/dev/null; then SERVER_IP=$address
+    else ui_feedback '请提供有效的 IPv4 或 IPv6 地址。'; fi
 }
 light_target_ui() {
     local file=${1:-$INITIAL_FILE} host='' REPLY i=0
@@ -37,7 +37,8 @@ light_target_ui() {
     fi
     host=$DOMAIN
     ask host '目标主机名（不带协议、端口和路径）'
-    if [[ -n $host ]] && (DOMAIN=$host; validate_domain); then DOMAIN=$host; fi
+    if [[ -n $host ]] && (DOMAIN=$host; validate_domain) 2>/dev/null; then DOMAIN=$host
+    else ui_feedback '请输入完整目标域名，不带协议、端口或路径。'; fi
 }
 light_editor() {
     local UI_FOCUS='' op field n=0

@@ -219,7 +219,7 @@ echo 'PASS 轻量系统菜单、路径、服务日志和手动更新仅展示适
     for mode in light full; do
         system_ui <<< $'8\n0' >"$box/options"
         grep -q '5 防火墙' "$box/options"
-        grep -q '^8 更新管理脚本' "$box/options"
+        grep -Fxq '8 更新管理脚本' "$box/options"
         [[ $(grep '^run ' "$box/options") == 'run script_update menu' ]]
     done
     for option in --check-update --update-script; do

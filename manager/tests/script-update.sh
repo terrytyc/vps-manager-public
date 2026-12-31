@@ -74,6 +74,9 @@ unchanged "$1"
 # 同一个版本标识下，本地文件发生变化也应提示更新。
 echo '# local change' >>"$SELF"
 run_update apply ok cancel
+grep -q '版本号相同，但文件内容不同' "$box/output"
+if grep -q '更新完成' "$box/output"; then exit 1; fi
+grep -Fxq '# local change' "$SELF"
 cp "$1" "$SELF"
 cp "$box/new" "$box/release/config_xray.sh"
 checksum
@@ -120,6 +123,16 @@ run_update apply fail accept
 rm "$box/root/bak"
 unchanged "$1"
 echo 'PASS 备份目录不可用时不替换脚本'
+
+unit=$box/etc/systemd/system/vps-guard.service
+mkdir -p "${unit%/*}"
+touch "$unit"
+echo '{"installed":false}' >"$STATE_DIR/security.json"
+run_update apply fail accept
+grep -q '防护单元与安装状态不一致' "$box/output"
+unchanged "$1"
+rm "$unit" "$STATE_DIR/security.json"
+echo 'PASS 防护单元与策略冲突时保留原脚本'
 
 run_update nested ok accept
 [[ -f $box/asked && -f $OVERVIEW_SESSION/.script-updated && ! -e $box/continued ]]

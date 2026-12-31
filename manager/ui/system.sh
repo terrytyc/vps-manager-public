@@ -11,7 +11,7 @@ system_ui() {
         ui_options 3 '自动更新计划' 4 '性能调优'
         ui_options 5 '防火墙' 6 '日志管理'
         if ((!light)); then ui_options 7 '通知设置'; fi
-        ui_options 8 '更新管理脚本（公开仓库）'
+        ui_options 8 '更新管理脚本'
         ui_options 0 '返回主菜单'
         ui_choice op
         case $op in

@@ -99,7 +99,7 @@ echo 'PASS 卸载 Xray 后 Bark 优先使用保留站点或 ACME，仅在二者�
 
 (
     source ui/dns.sh
-    AGH_BIN=$box/agh AGH_USER=mock
+    STATE_DIR=$box AGH_BIN=$box/agh AGH_USER=mock
     touch "$AGH_BIN"; chmod 700 "$AGH_BIN"
     systemctl() { [[ $1 == is-active ]] || return 1; echo "$active_state"; [[ $active_state == active ]]; }
     service_paused() { [[ $1 == AdGuardHome && $paused == 1 ]]; }

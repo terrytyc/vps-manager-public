@@ -52,6 +52,26 @@ if light_agh_check "$box/full" 2>/dev/null; then exit 1; fi
 light_agh_convert "$box/full" >"$AGH_CONF"
 light_agh_check
 [[ $(agh_admin_data endpoint) == '127.0.0.1 53335' ]]
+(
+    STATE_DIR=$box/menu-state AGH_BIN=$XRAY
+    mkdir "$STATE_DIR"
+    ui_run() { echo "$*" >>"$box/menu-actions"; }
+    service_autostart_enabled() { return 1; }
+    service_display_state() { echo paused; }
+    agh_show_version() { :; }
+    printf '%s\n' '{"version":2,"MODE":"light","DOMAIN":"dns.example"}' >"$STATE_DIR/settings.json"
+    agh_settings_ui <<<$'5\n4\n0' >"$box/out" 2>&1
+    [[ $(<"$box/menu-actions") == 'agh_settings_edit 4' && $(<"$box/out") != *'5  加密与证书'* ]]
+    agh_admin_show 1 >"$box/out" 2>&1
+    grep -q '请通过 SSH 隧道登录' "$box/out"
+    printf '%s\n' '{"version":2,"MODE":"full","DOMAIN":"dns.example"}' >"$STATE_DIR/settings.json"
+    AGH_CONF=$box/full
+    agh_settings_ui <<<$'5\n0' >"$box/out" 2>&1
+    [[ $(<"$box/menu-actions") == $'agh_settings_edit 4\nagh_settings_edit 5' && $(<"$box/out") == *'5  加密与证书'* ]]
+    agh_admin_show 1 >"$box/out" 2>&1
+    grep -q '请通过 HTTPS 或 SSH 隧道登录' "$box/out"
+)
+echo 'PASS 轻量模式隐藏并拦截加密与证书入口，登录提示和完整模式各自匹配'
 rm "$AGH_CONF"
 echo 'PASS 轻量初装文件、候选目标、编辑撤销、地址校验和本机 AdGuard Home 模板及转换'
 

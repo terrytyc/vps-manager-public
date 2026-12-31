@@ -283,6 +283,19 @@ parent
     isolated("ui_run dns_admin_ui", missing)
     print("PASS missing ADG on action and result pages")
 
+    def light_fields(t):
+        t.read(page="安装参数")
+        t.read("1", until="NAT 主机")
+        t.read("invalid\r", page="192.0.2.1", feedback="请提供有效的 IPv4 或 IPv6 地址")
+        t.read("2", until="目标主机名")
+        t.read("bad/name\r", page="example.org", feedback="请输入完整目标域名", absent="IPv4 或 IPv6")
+    isolated(r'''
+defaults light
+SERVER_IP=192.0.2.1 DOMAIN=example.org INITIAL_FILE=$WORK/missing
+ui_run light_editor
+''', light_fields)
+    print("PASS 轻量模式保留原地址并在重绘后显示输入错误")
+
     def deps(t):
         t.read(until="确认安装缺少的依赖")
         t.read("y", until=PAUSE, page="未能安装安全防护依赖")

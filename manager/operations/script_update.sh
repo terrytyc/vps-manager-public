@@ -31,9 +31,11 @@ script_update() {
     next=$(script_update_tool verify) || return 1
     ui_row '公开版本' "$next"
     ui_row '文件校验' 'SHA-256 和脚本语法通过'
+    if [[ $next == "$SCRIPT_VERSION" ]]; then
+        ui_warn '版本号相同，但文件内容不同。更新将覆盖本地改动。'
+    fi
     if [[ $mode == check ]]; then log '有可用更新，请用 --update-script 或菜单 5 → 8 更新。'; return 0; fi
     ui_row '更新范围' '备份并替换正式脚本，保留配置，同步已启用的防护。'
-    ui_row '更新完成' '退出当前菜单，重新打开后使用新版。'
     if ! yesno '确认更新管理脚本？' n; then ui_feedback '已取消脚本更新。'; return 0; fi
     ui_report
     lock_manager write defer

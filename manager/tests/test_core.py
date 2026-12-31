@@ -16,6 +16,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from core import planner, registry, result
+from tools import script_update
 
 
 def bash(program, *args):
@@ -277,6 +278,31 @@ class PlannerTests(unittest.TestCase):
         for bad in (paths[:-1], paths + [self.live / "extra"]):
             with self.assertRaises(ValueError):
                 self.dispatch(paths=bad)
+
+
+class ScriptUpdateTests(unittest.TestCase):
+    def test_interrupted_guard_rolls_back_without_another_copy(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            target, policy = root / "script", root / "policy"
+            target.write_bytes(b"old")
+            policy.write_text('{"installed":true}')
+
+            def guard(*args, **kwargs):
+                if target.read_bytes() == b"new":
+                    save.side_effect = OSError("disk full")
+                    raise KeyboardInterrupt
+                return subprocess.CompletedProcess(args, 0)
+
+            with (
+                patch.object(script_update, "save", wraps=script_update.save) as save,
+                patch.object(subprocess, "run", side_effect=guard),
+                contextlib.redirect_stdout(io.StringIO()),
+                self.assertRaisesRegex(SystemExit, "已恢复旧脚本及防护"),
+            ):
+                script_update.commit(target, root / "bak", policy, root / "unit", b"old", b"new")
+            self.assertEqual(target.read_bytes(), b"old")
+            self.assertEqual([p.read_bytes() for p in (root / "bak").iterdir()], [b"old"])
 
 
 class MaintenanceResults(unittest.TestCase):

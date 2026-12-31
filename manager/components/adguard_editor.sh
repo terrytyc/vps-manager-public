@@ -264,10 +264,16 @@ agh_settings_ui() {
         ui_page 'DNS 管理 > 参数设置'
         ui_options 1 '上游 DNS' 2 'Bootstrap DNS'
         ui_options 3 '缓存' 4 '查询日志'
-        ui_options 5 '加密与证书' 0 '返回上一级'
+        if ! light_installed; then ui_options 5 '加密与证书'; fi
+        ui_options 0 '返回上一级'
         ui_choice op
         case $op in
-            [1-5]) ui_run agh_settings_edit "$op" ;;
+            [1-5])
+                if [[ $op == 5 ]] && light_installed; then
+                    ui_feedback '轻量模式未启用 AdGuard Home 加密与证书。'
+                    continue
+                fi
+                ui_run agh_settings_edit "$op" ;;
             0) return 0 ;;
             *) ui_warn '无效选项' ;;
         esac
