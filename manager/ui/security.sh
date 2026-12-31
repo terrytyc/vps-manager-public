@@ -90,10 +90,8 @@ guard_submit() {
         ui_warn '匹配的临时和永久封禁会解除，移出白名单后不会恢复旧封禁。'
     fi
     if [[ $1 == enable ]]; then
-        ui_warn '生效后将按源 IP 拦截本机所有入站端口。请先加入可信管理地址或自有域名。'
-        if [[ -n ${SSH_CONNECTION:-} ]]; then
-            ui_row 管理来源 "${SSH_CONNECTION%% *}" '临时保护不替代白名单'
-        fi
+        ui_warn '启用后按来源 IP 拦截本机所有入站端口。'
+        ui_warn 'SSH 来源和本机地址均不自动加白，请先添加可信管理地址。'
     fi
     yesno '确认应用？' n || { ui_feedback '已取消，防护设置未修改。'; return 0; }
     ui_run guard_commit "$(guard_revision "$data" "$@")" "$@"
@@ -277,23 +275,32 @@ guard_bans_ui() {
 }
 
 guard_allow_ui() {
-    local UI_FOCUS='' op data index entry unresolved protected REPLY
+    local UI_FOCUS='' op data entry kind detail REPLY
     local -a entries
     while :; do
         data=$(guard_snapshot) || return 1
         ui_page '安全防护 > 白名单'
-        mapfile -t entries < <(jq -r '.config.allow[]' <<<"$data")
-        protected=$(jq -r '(.protected // []) | join("、")' <<<"$data")
-        unresolved=$(jq -r '(.unresolved // []) | join("、")' <<<"$data")
-        if [[ -n $protected ]]; then ui_row 动态保护 "$protected"; fi
-        if [[ -n $unresolved ]]; then ui_warn "域名解析异常  $unresolved"; fi
-        ui_row 适用范围 '匹配地址会解除受管封禁，原防火墙规则仍生效'
-        ui_row 域名刷新 '每 5 分钟' '解析失败时旧地址最多保留 30 分钟'
-        if ((${#entries[@]})); then
-            for index in "${!entries[@]}"; do ui_row "$((index+1))" "${entries[index]}"; done
-        else ui_row 固定白名单 '空'; fi
+        ui_row 适用范围 'SSH 来源和本机地址均不自动加白' 'IP 和网段需手动更新'
+        ui_row 'DDNS 刷新' '监控时每 5 分钟，失败后每分钟重试' '上次成功后缓存 30 分钟'
+        # 只展示引擎确认仍生效的地址。解析暂时失败时，未过期的缓存仍可豁免。
+        entries=()
+        while IFS=$'\t' read -r entry kind detail; do
+            entries+=("$entry")
+            ui_row "${#entries[@]}  $kind" "$entry" "$detail"
+        done < <(jq -r '
+            def brief: (.[:2] | join("、")) + (if length>2 then " 等 \(length) 个" else "" end);
+            .config.allow[] as $entry |
+            (.resolved[$entry] // []) as $ips |
+            ((.unresolved // []) | index($entry)) as $failed |
+            [$entry] + (
+                if ($ips|length)>0 then
+                    ["DDNS", (if $failed then "解析失败，缓存生效  " else "生效地址  " end) + ($ips|brief)]
+                elif $failed then ["DDNS", "待解析，暂无生效地址"]
+                else ["手动", ""] end
+            ) | @tsv' <<<"$data")
+        if ((!${#entries[@]})); then ui_row 白名单 '尚未添加地址、网段或 DDNS 域名'; fi
         printf '\n'
-        ui_options 1 '添加地址、网段或自有域名' 2 '移除白名单项' 0 返回上一级
+        ui_options 1 '添加地址、网段或自有 DDNS 域名' 2 '移除白名单项' 0 返回上一级
         ui_choice op
         case $op in
             0) return 0 ;;

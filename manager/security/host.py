@@ -1,4 +1,4 @@
-"""Guard-owned host resources and read-only sources of protected addresses."""
+"""Guard-owned host resources and domain resolution."""
 from __future__ import annotations
 
 import fcntl
@@ -108,7 +108,7 @@ def load_config():
 
 
 def new_state():
-    return dict(temporary={}, protected={}, failures={}, events=[], dns={}, files={}, login_notices={},
+    return dict(temporary={}, failures={}, events=[], dns={}, files={}, login_notices={},
                 last_us=0, seen=[])
 
 
@@ -124,45 +124,6 @@ def load_state():
 
 def save(path, value):
     atomic(path, json.dumps(value, ensure_ascii=False, indent=2) + "\n")
-
-
-def management_ip():
-    try:
-        return str(address(os.environ.get("SSH_CONNECTION", "").split()[0]))
-    except (ValueError, IndexError):
-        return None
-
-
-def local_addresses():
-    items = set()
-    if ip := management_ip():
-        items.add(ip)
-    if shutil.which("ip"):
-        for iface in json.loads(run("ip", "-j", "addr", "show").stdout):
-            for entry in iface.get("addr_info", []):
-                if entry.get("local"):
-                    items.add(str(address(entry["local"])))
-    if shutil.which("loginctl"):
-        # Only logind sessions created by the SSH PAM module. Network peers
-        # still negotiating SSH have not authenticated and cannot self-exempt.
-        try:
-            listing = run("loginctl", "list-sessions", "--no-legend", "--no-pager",
-                          optional=True, timeout=3)
-            ids = [x[0] for line in listing.stdout.splitlines()
-                   if (x := line.split()) and x[0].isdecimal()]
-            if ids:
-                sessions = run("loginctl", "show-session", "--no-pager", "-p", "Service",
-                               "-p", "RemoteHost", *ids, optional=True, timeout=3)
-                for block in sessions.stdout.strip().split("\n\n"):
-                    props = dict(row.split("=", 1) for row in block.splitlines() if "=" in row)
-                    if props.get("Service") in ("sshd", "sshd-session"):
-                        try:
-                            items.add(str(address(props.get("RemoteHost", ""))))
-                        except ValueError:
-                            pass
-        except (OSError, subprocess.TimeoutExpired):
-            pass
-    return items
 
 
 def resolve(domain):

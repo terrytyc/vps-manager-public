@@ -123,41 +123,10 @@ def ready():
             sock.sendto(b"READY=1", path.replace("@", "\0", 1) if path.startswith("@") else path)
 
 
-def protect_logins(state, batch, now):
-    """Bridge the time until logind sees a new session. Only use trusted SSH successes."""
-    protected = state["protected"]
-    for source, raw, success, at in batch:
-        if source != "ssh" or not success or not now - 60 < at <= now + 5:
-            continue
-        try:
-            ip = str(address(raw))
-        except ValueError:
-            continue
-        protected[ip] = max(protected.get(ip, 0), at + 60)
-
-
-def recheck_sources(cfg, state, messages, now):
-    """Check newly authenticated management addresses again before installing a ban."""
-    local = host.local_addresses()
-    nets, _ = networks(cfg, state, now, local)
-    proposed = bans(cfg, state)
-    prune(cfg, state, now, nets, log_release=False)
-    skipped = proposed.keys() - bans(cfg, state).keys()
-    if skipped:
-        def committed(event):
-            ip = event["ip"]
-            return not (event["action"] == "ban" and ip in skipped and
-                        event["at"] == proposed[ip]["at"] and event["until"] == proposed[ip]["until"])
-        state["events"] = list(filter(committed, state["events"]))
-        messages[:] = list(filter(committed, messages))
-    return local
-
-
-def ingest(cfg, state, batch, now, local, answers, blocked_files, *, login_slots=1024):
+def ingest(cfg, state, batch, now, answers, blocked_files, *, login_slots=1024):
     """Process a bounded batch, including successes on allowlisted addresses."""
     refresh(cfg, state, now, answers)
-    protect_logins(state, batch, now)
-    nets, _ = networks(cfg, state, now, local)
+    nets, _ = networks(cfg, state, now)
     prune(cfg, state, now, nets)
     for source in ("nginx", "custom"):
         rule = cfg["rules"][source]
@@ -207,15 +176,10 @@ def serve():
     pool = concurrent.futures.ThreadPoolExecutor(max_workers=4)
     pending, blocked_files = {}, {}
     check_at, started = 0, False
-    local = set()
     generation = None
     try:
         while True:
             now = int(time.time())
-            audit = now >= check_at
-            if audit:
-                local = host.local_addresses()
-                check_at = now + 30
             answers = {name: pending.pop(name).result()
                        for name, task in list(pending.items()) if task.done()}
             if not started:
@@ -232,16 +196,14 @@ def serve():
                             state["dns"].get(name, {}).get("retry", 0) <= now):
                         pending[name] = pool.submit(host.resolve, name)
                 batch = journal.poll(state)
-                previous = bans(cfg, state)
                 pending_logins = {job for job in pending_logins if not job.done()}
-                messages = ingest(cfg, state, batch, now, local, answers, blocked_files,
+                messages = ingest(cfg, state, batch, now, answers, blocked_files,
                                   login_slots=1024 - len(pending_logins))
-                if bans(cfg, state).keys() - previous.keys():
-                    local = recheck_sources(cfg, state, messages, now)
                 signature = (cfg["mode"], bans(cfg, state))
-                if audit or generation != signature:
+                if now >= check_at or generation != signature:
                     host.apply_table(cfg, state, now)
                     generation = signature
+                    check_at = now + 30
                 if before != cfg["permanent"]:
                     host.save(host.CONFIG, cfg)
                 host.save(host.STATE, state)

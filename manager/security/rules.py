@@ -183,23 +183,24 @@ def change_setting(cfg, section, key, value):
     validate(cfg)
 
 
-def networks(cfg, state, now, local=()):
-    allowed = set(local)
-    allowed.update(ip for ip, end in state.get("protected", {}).items() if end > now)
+def effective_dns(state, name, now):
+    """Share the same last-good deadline between enforcement and the allowlist page."""
+    cached = state.get("dns", {}).get(name, {})
+    return cached.get("ips", []) if now < cached.get("expires", 0) else []
+
+
+def networks(cfg, state, now):
+    allowed = []
     failed = []
     for item in cfg["allow"]:
         try:
-            ipaddress.ip_network(item)
+            allowed.append(allow_network(item))
         except ValueError:
-            cached = state.get("dns", {}).get(item, {})
-            live = bool(cached.get("ips")) and now < cached.get("expires", 0)
-            if not live or not cached.get("ok"):
+            ips = effective_dns(state, item, now)
+            if not ips or not state["dns"][item].get("ok"):
                 failed.append(item)
-            if live:
-                allowed.update(cached.get("ips", []))
-        else:
-            allowed.add(item)
-    return [allow_network(value) for value in sorted(allowed)], failed
+            allowed.extend(allow_network(ip) for ip in ips)
+    return allowed, failed
 
 
 def protected(value, nets):
@@ -218,21 +219,20 @@ def bans(cfg, state):
     return {**state["temporary"], **cfg["permanent"]}
 
 
-def prune(cfg, state, now, nets, *, log_release=True):
+def prune(cfg, state, now, nets):
     for ip, ban in bans(cfg, state).items():
         expired = ban["until"] and ban["until"] <= now
         if expired or protected(ip, nets):
             expunge(cfg, state, ip)
             # Include dynamic address changes. Removing a whitelist entry must
             # never silently re-apply a ban which has already been lifted.
-            if not expired and log_release:
+            if not expired:
                 record(state, ban["source"], ip, "protected", now)
     for key, series in list(state["failures"].items()):
         name, ip = key.split("/", 1)
         rule = cfg["rules"][name]
         if not rule["enabled"] or not series or series[-1] < now - rule["window"] or protected(ip, nets):
             del state["failures"][key]
-    state["protected"] = {ip: until for ip, until in state["protected"].items() if until > now}
 
 
 def record(state, source, ip, action, now, until=0):

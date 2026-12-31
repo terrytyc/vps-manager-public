@@ -16,7 +16,7 @@ from contextlib import redirect_stderr
 from . import host
 from .events import log_file
 from .monitor import domains, initial_answers, refresh, serve, wall_time
-from .rules import (LABELS, PROFILE_FIELDS, address, allow_value, bans, block, change_setting, defaults,
+from .rules import (LABELS, PROFILE_FIELDS, address, allow_value, bans, block, change_setting, defaults, effective_dns,
                     expunge, networks, profile_config, protected, prune, record, require, seconds,
                     validate)
 
@@ -53,14 +53,14 @@ def status():
     now = int(time.time())
     cfg = host.load_config()
     state = host.load_state()
-    local = host.local_addresses()
-    nets, unresolved = networks(cfg, state, now, local)
+    nets, unresolved = networks(cfg, state, now)
     prune(cfg, state, now, nets)
     installed = host.unit_managed()
     table = host.nft_table() if installed or cfg["installed"] else False
     return dict(config=cfg, installed=installed, running=installed and host.service_active(),
                 table=table, bans=bans(cfg, state), events=state["events"],
-                protected=sorted({*local, *state["protected"]}), unresolved=unresolved)
+                unresolved=unresolved,
+                resolved={name: effective_dns(state, name, now) for name in domains(cfg)})
 
 
 def health(info):
@@ -89,7 +89,7 @@ def show(info):
     cfg = info["config"]
     modes = {"enforce": "自动封禁", "observe": "仅监控", "off": "关闭"}
     labels = {"ban": "封禁", "login": "登录成功", "observe": "达到阈值，未封禁",
-              "unban": "解除封禁", "protected": "白名单或管理保护已解除封禁",
+              "unban": "解除封禁", "protected": "命中白名单，已解除封禁",
               "full": "容量已满，未封禁"}
     running = "运行中" if info["running"] else ("已停止" if info["installed"] else "未安装")
     print(f'  防护状态  {running}  {modes[cfg["mode"]]}')
@@ -105,11 +105,11 @@ def show(info):
               event["ip"], labels[event["action"]], sep="  ")
 
 
-def stage(args, cfg, state, local, now, answers, *, cutover_us=None):
+def stage(args, cfg, state, now, answers, *, cutover_us=None):
     previous = copy.deepcopy(cfg)
     old_bans = bans(cfg, state)
     refresh(cfg, state, now, answers)
-    nets, _ = networks(cfg, state, now, local)
+    nets, _ = networks(cfg, state, now)
     prune(cfg, state, now, nets)
     command, *rest = args
     if command == "set" and len(rest) == 3:
@@ -135,13 +135,13 @@ def stage(args, cfg, state, local, now, answers, *, cutover_us=None):
         else:
             raise ValueError(USAGE)
         refresh(cfg, state, now, answers)
-        nets, _ = networks(cfg, state, now, local)
+        nets, _ = networks(cfg, state, now)
         prune(cfg, state, now, nets)
     elif command == "ban" and len(rest) == 2:
         require(cfg["mode"] == "enforce", "请先启用自动封禁")
         ip = str(address(rest[0]))
         duration = seconds(rest[1], True)
-        require(not protected(ip, nets), "白名单、本机或管理地址不允许封禁")
+        require(not protected(ip, nets), "不允许封禁白名单或保留地址")
         if ip not in cfg["permanent"] or duration:
             event = block(cfg, state, ip, "manual", now, duration)
             require(event["action"] != "full", "封禁列表已满")
@@ -187,12 +187,10 @@ def stage(args, cfg, state, local, now, answers, *, cutover_us=None):
 
 
 def install_deps():
-    missing = [package for binary, package in (("nft", "nftables"), ("ip", "iproute2"))
-               if not shutil.which(binary)]
-    if missing:
+    if not shutil.which("nft"):
         env = {**os.environ, "DEBIAN_FRONTEND": "noninteractive", "NEEDRESTART_MODE": "l"}
         print("正在安装安全防护依赖，请稍候。", flush=True)
-        for args in (["update"], ["install", "-y", "--no-remove", "--no-install-recommends", *missing]):
+        for args in (["update"], ["install", "-y", "--no-remove", "--no-install-recommends", "nftables"]):
             subprocess.run(["apt-get", *args], env=env, check=True, stdin=subprocess.DEVNULL)
 
 
@@ -260,7 +258,6 @@ def change(args, preview, *, initial=None):
     if not preview and lifecycle and len(args) == 1 and (
             command in ("observe", "enable", "install") or (command == "sync" and cfg["installed"])):
         install_deps()
-    local = host.local_addresses()
     answers = {}
     if initial is not None:
         if cfg["mode"] != "off":
@@ -276,7 +273,7 @@ def change(args, preview, *, initial=None):
     if preview:
         state = host.load_state()
         old = bans(cfg, state)
-        changed = stage(args, cfg, state, local, int(time.time()), answers)
+        changed = stage(args, cfg, state, int(time.time()), answers)
         if args[:2] == ["allow", "add"] and changed:
             released = old.keys() - bans(cfg, state).keys()
             if released:
@@ -297,9 +294,7 @@ def change(args, preview, *, initial=None):
         else:
             cfg = host.load_config()
             state = host.load_state()
-        if source := host.management_ip():
-            state["protected"][source] = now + 3600
-        changed = stage(args, cfg, state, local, now, answers, cutover_us=cutover_us)
+        changed = stage(args, cfg, state, now, answers, cutover_us=cutover_us)
         if command == "sync" and unit_in_sync(cfg, state, unit):
             host.apply_table(cfg, state, now)
             lifecycle = False
@@ -378,9 +373,6 @@ def main(argv):
             with open(args[1], encoding="utf-8") as file:
                 policy = validate(json.load(file))
             check_logs(policy, restoring=True)
-            ips = host.local_addresses()
-            require(not ips.intersection(policy["permanent"]),
-                    "恢复策略包含被封禁的管理地址或本机地址，请先调整策略")
         elif args[0] == "preview":
             print("change" if change(args[1:], True) else "same")
         else:
