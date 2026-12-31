@@ -69,6 +69,8 @@ audit_apps() {
         else
             if ! agh_runtime_check; then
                 issue 'AdGuard Home 进程身份、程序或工作目录与模板不符'
+            elif ((!light)) && ! (DOMAIN=$(agh_admin_data domain) && agh_health); then
+                issue 'AdGuard Home DNS 解析检查失败'
             else
                 ui_row 'AdGuard Home' "进程身份 $AGH_USER" '程序与目录权限已核对'
             fi
@@ -268,12 +270,11 @@ audit_install() (
         else
             agh_template | sed "s/__MANAGED_DOMAIN__/$DOMAIN/g" > "$STAGE/default-agh.yml"
             local diff_keys
-            if diff_keys=$(python3 -I - "$AGH_CONF" "$STAGE/default-agh.yml" "${PUBLIC_DNS[@]}" 2>/dev/null <<'PY'
+            if diff_keys=$(python3 -I - "$AGH_CONF" "$STAGE/default-agh.yml" 2>/dev/null <<'PY'
 @@file tools/audit_install.py
 PY
             ); then
-                if [[ -n $diff_keys ]]; then note "AdGuard Home 与默认设置不同  ${diff_keys//$'\n'/ }"
-                else ui_row 'AdGuard Home' '配置与新机模板一致' '不比较登录凭据'; fi
+                if [[ -n $diff_keys ]]; then note "AdGuard Home 与默认设置不同  $diff_keys"; fi
             else issue '无法检查 AdGuard Home 字段或登录配置'; fi
         fi
     fi

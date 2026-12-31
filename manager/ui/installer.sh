@@ -436,7 +436,7 @@ install_plan() {
 install_review() {
     local handover=''
     local i confirmation='' setup=0 change=0 any_remove=0 any_replace=0 any_add=0 include_site=0
-    local defer=0 new_acme=0 remove_site=0 bark_proxy=0 STAGE='' QUIET_REALITY=1
+    local defer=0 new_acme=0 remove_site=0 bark_proxy=0 STAGE=''
     local -a add=(0) drop=(0) remove_args=()
     local -A actions=()
     local running=0 nginx_version='' agh_state='' agh_domain=''

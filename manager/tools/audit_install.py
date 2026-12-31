@@ -1,10 +1,22 @@
-import sys,yaml
-a,b=[yaml.safe_load(open(x,encoding='utf8')) for x in sys.argv[1:3]]
-if not a.get('users') or not all('password' in u and 'name' in u for u in a['users']):sys.exit(1)
-# 只允许末项在初装候选中变化，其余 DNS 设置照常比较。
-fallback=a.get('dns',{}).get('fallback_dns')
-if isinstance(fallback,list) and fallback and fallback[-1] in sys.argv[3:]:
-    b['dns']['fallback_dns'][-1]=fallback[-1]
-keys=set(a)|set(b)
-print(' '.join(sorted(k for k in keys if k in b and k!='users' and a.get(k)!=b[k])))
-if set(a)!=set(b):print('新增或缺失字段')
+import sys
+
+import yaml
+
+
+def load(path):
+    with open(path, encoding='utf8') as stream:
+        return yaml.safe_load(stream)
+
+
+actual, template = map(load, sys.argv[1:])
+users = actual.get('users')
+if not users or not all('password' in u and 'name' in u for u in users):
+    sys.exit(1)
+# DNS 由程序配置校验和本机解析探测核对，允许用户自行调整上游和策略。
+if not isinstance(actual.get('dns'), dict):
+    sys.exit(1)
+fields = template.keys() - {'users', 'dns'}
+changes = sorted(k for k in fields if actual.get(k) != template[k])
+if actual.keys() != template.keys():
+    changes.append('新增或缺失字段')
+print(' '.join(changes))

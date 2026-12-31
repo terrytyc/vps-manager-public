@@ -150,7 +150,7 @@ describe_changes() {
 }
 apply_changes() {
     local -A actions=()
-    local mode=$1 cert=$2 has_effect=0 QUIET_REALITY=0
+    local mode=$1 cert=$2 has_effect=0
     local repair_rotation=0 repair_only=0
     # 编辑会改变续装记录所核对的参数摘要，先由安装向导完成原计划。
     if initial_pending; then config_apply_hint; return 1; fi
@@ -159,13 +159,9 @@ apply_changes() {
         if config_apply_pending; then config_apply_hint; return 1; fi
         (read_state "$STATE_DIR/settings.json"; save_state "$WORK/old-input")
         save_state "$WORK/new-input"
-        case $(jq -rs '
-            if .[0]==.[1] then "same"
-            elif .[0].P_VIS==.[1].P_VIS and .[0].P_REAL==.[1].P_REAL then "quiet"
-            else "ports" end' "$WORK/old-input" "$WORK/new-input") in
-            same) ui_feedback '未修改配置。'; return 0 ;;
-            quiet) QUIET_REALITY=1 ;;
-            ports) ;;
+        case $(jq -s '.[0]==.[1]' "$WORK/old-input" "$WORK/new-input") in
+            true) ui_feedback '未修改配置。'; return 0 ;;
+            false) ;;
             *) die '无法比较修改前后的配置。' ;;
         esac
     fi

@@ -114,7 +114,7 @@ config_apply_hint() {
 }
 # 只承认新的受管 Xray 进程加载当前磁盘配置、接手对应监听后的重启。
 config_xray_loaded() (
-    local pid QUIET_REALITY=1
+    local pid
     pid=$(systemctl show -p MainPID --value xray) || return 1
     [[ $pid =~ ^[1-9][0-9]*$ && /proc/$pid/exe -ef $XRAY ]] || return 1
     cmp -s "/proc/$pid/cmdline" <(printf '%s\0' "$XRAY" run -confdir "$CONF") || return 1

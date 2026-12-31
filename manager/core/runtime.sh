@@ -3,25 +3,25 @@ die() { log "错误：$*"; exit 1; }
 # 成功时只保留不同的警告。失败返回原退出码，原命令的详细输出可用 --verbose。
 run_checked() {
     local title=$1 capture_log rc=0 line
+    local non443='[[]Warning[]].*REALITY: Listening on non-443([[:space:]]|$)'
     shift
     capture_log=$(mktemp "${WORK:-/var/tmp}/check.XXXXXXXX") || return 1
     "$@" >"$capture_log" 2>&1 || rc=$?
     if ((rc)); then
         log "$title 失败（$rc）"
         if ((${VERBOSE:-0})); then cat "$capture_log" >&2; else tail -10 "$capture_log" >&2; fi
-    elif ((${VERBOSE:-0})); then cat "$capture_log" >&2
+    elif ((${VERBOSE:-0})); then awk -v skip="$non443" '$0 !~ skip' "$capture_log" >&2
     else
         while IFS= read -r line; do
-            if [[ ${QUIET_REALITY:-0} == 1 && $line == '提示 REALITY 使用独立的非 443 端口'* ]]; then continue; fi
             if [[ -d ${WORK:-} ]]; then
                 if grep -Fxq -- "$line" "$WORK/shown.warnings" 2>/dev/null; then continue; fi
                 printf '%s\n' "$line" >> "$WORK/shown.warnings"
             fi
             log "$line"
-        done < <(awk '/^warning: logrotate in debug mode does nothing/ {next}
+        done < <(awk -v skip="$non443" '/^warning: logrotate in debug mode does nothing/ {next}
+        $0 ~ skip {next}
         /\[Warning\]|nginx: \[warn\]|^warning:|^error:|^W: / {
              sub(/^.*\[Warning\] /,"")
-             if(/REALITY: Listening on non-443/) $0="REALITY 使用独立的非 443 端口，存在更高的封锁风险。"
              if(!seen[$0]++) print "提示 " $0
         }' "$capture_log")
     fi

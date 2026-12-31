@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 仅验证本地序列化、初装模板和向导依赖检查。所有配置均为临时合成数据。
+# 仅验证本地序列化、初装模板、向导依赖和自检。所有配置均为临时合成数据。
 set -Eeuo pipefail
 set +x
 umask 077
@@ -122,15 +122,56 @@ agh_template >"$box/template"
 profile_agh_render <"$box/template" | cmp -s - "$box/template"
 echo 'PASS 空 adguard_dns 沿用完整模板'
 audit_dns() {
-    agh_template "$1" >"$box/candidate"
-    python3 -IB "$(dirname "$0")/../tools/audit_install.py" "$box/candidate" "$box/template" "${PUBLIC_DNS[@]}"
+    python3 -IB "$(dirname "$0")/../tools/audit_install.py" "$box/candidate" "$box/template"
 }
-for addr in "${PUBLIC_DNS[@]}"; do
-    diff=$(audit_dns "$addr")
+for addr in "${PUBLIC_DNS[@]}" 192.0.2.50; do
+    agh_template "$addr" >"$box/candidate"
+    diff=$(audit_dns)
     [[ -z $diff ]]
 done
-[[ $(audit_dns 192.0.2.50) == dns ]]
-echo 'PASS 随机备用 DNS 自检稳定，自选地址仍报告差异'
+sed -i 's/^  cache_enabled: true/  cache_enabled: false/;s/^  upstream_mode: .*/  upstream_mode: parallel/' "$box/candidate"
+diff=$(audit_dns)
+[[ -z $diff ]]
+sed -i 's/^auth_attempts: .*/auth_attempts: 4/' "$box/candidate"
+[[ $(audit_dns) == auth_attempts ]]
+for change in 's/^dns:/other:/' 's/^users:/other:/'; do
+    sed "$change" "$box/template" >"$box/candidate"
+    if audit_dns >"$box/out" 2>&1; then exit 1; fi
+done
+echo 'PASS 自选 DNS 不提示模板差异，其他字段差异、缺失 DNS 或登录设置仍能发现'
+
+(
+    AGH_BIN=$box/agh AGH_UNIT=$box/agh.service BARK_SITE=$box/bark.conf
+    AGH_CONF=$box/original STATE_DIR=$box/audit-state
+    mkdir "$STATE_DIR"
+    touch "$AGH_BIN"; chmod 700 "$AGH_BIN"
+    echo '{"agh":true,"bark":false}' >"$STATE_DIR/stack.json"
+    audit_path() { :; }
+    bark_exists() { return 1; }
+    agh_update_layout() { :; }
+    agh_cert_users() { :; }
+    service_paused() { [[ $probe == paused ]]; }
+    service_autostart_enabled() { :; }
+    systemctl() { [[ $* == 'is-active --quiet AdGuardHome' ]]; }
+    agh_runtime_check() { :; }
+    agh_admin_data() { [[ $1 == domain ]] && echo probe.example; }
+    agh_health() { echo "$DOMAIN" >>"$box/lookups"; [[ $probe == ok ]]; }
+    ui_row() { :; }
+    note() { echo "提示 $*"; }
+    issue() { echo "异常 $*"; }
+    probe=ok
+    audit_apps >"$box/result"
+    [[ $(<"$box/result") == '提示 使用自选组件，'* && $(wc -l <"$box/result") == 1 ]]
+    [[ $(<"$box/lookups") == probe.example ]]
+    probe=fail
+    audit_apps >"$box/result"
+    grep -q '异常 AdGuard Home DNS 解析检查失败' "$box/result"
+    probe=paused
+    audit_apps >"$box/result"
+    grep -q '已临时停止' "$box/result"
+    [[ $(wc -l <"$box/lookups") == 2 ]]
+)
+echo 'PASS 完整模式自检按本机 DNS 实际应答判断，解析失败报异常，主动暂停时不探测'
 
 # 补装时只从初装文件读取必要字段。空备用列表明确清除默认值，未指定的列表保持模板。
 defaults

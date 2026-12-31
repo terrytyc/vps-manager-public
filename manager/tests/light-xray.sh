@@ -58,6 +58,25 @@ cb_before() { [[ $1 == edit && $* != *nginx* && $* != *acme* && $* != *bark* ]] 
 sleep() { touch "$box/applied"; }
 ui_report() { :; }
 yesno() { return 0; }
+(
+    # 使用真实校验入口，仅替换被调用的 Xray 程序。
+    sample_xray() {
+        [[ $* == "run -test -confdir $CONF" ]] || exit 91
+        echo '[Warning] infra/conf: REALITY: Listening on non-443 port'
+        echo '[Warning] REALITY: another warning'
+        echo '[Warning] REALITY: another warning'
+        if [[ $fault == invalid ]]; then echo 'invalid config' >&2; return 23; fi
+    }
+    xray_check sample_xray "$CONF" >"$box/check" 2>&1
+    [[ $(<"$box/check") == '提示 REALITY: another warning' ]]
+    VERBOSE=1 xray_check sample_xray "$CONF" >"$box/verbose" 2>&1
+    [[ $(<"$box/verbose") == $'[Warning] REALITY: another warning\n[Warning] REALITY: another warning' ]]
+    fault=invalid
+    if xray_check sample_xray "$CONF" >"$box/error" 2>&1; then exit 1; else [[ $? == 23 ]]; fi
+    grep -Fq 'Xray 配置校验 失败（23）' "$box/error"
+    grep -Fq 'invalid config' "$box/error"
+)
+echo 'PASS 普通和详细校验成功时仅略过 REALITY 独立端口提示，保留其他警告和失败原因'
 xray_check() { [[ -s $2/01_reality_vision_443.json ]]; }
 nginx() { unexpected; }
 nginx_check() { unexpected; }
@@ -107,14 +126,14 @@ edit() (
         command jq "$@"
     }
     xray_check() {
-        if [[ $2 == "$STAGE/probe" ]]; then printf '%s' "$QUIET_REALITY" >>"$box/compares"; fi
+        if [[ $2 == "$STAGE/probe" ]]; then printf p >>"$box/compares"; fi
         [[ -s $2/01_reality_vision_443.json ]]
     }
     apply_changes 0 0
 )
 : >"$events"
 edit 7413 7412 2001:db8::1 >"$box/edit" 2>&1
-[[ $(<"$box/compares") == j0 ]]
+[[ $(<"$box/compares") == jp ]]
 grep -q '配置提交完成' "$box/edit"
 [[ $(<"$events") == $'restart\nfirewall' ]]
 [[ $(<"$box/published-ports") == $'443/tcp\n7413/tcp\n7412/tcp' ]]
@@ -158,7 +177,7 @@ cmp -s "$box/expected-qr" "$box/qr"
 echo 'PASS 默认使用标准 VLESS，切换小火箭及重新进入后二维码与对应链接一致'
 : >"$events"
 edit 7413 7412 192.0.2.43 >"$box/only-ip" 2>&1
-[[ ! -s $events && $(<"$box/compares") == j1 ]]
+[[ ! -s $events && $(<"$box/compares") == jp ]]
 edit 7413 7412 192.0.2.43 >"$box/same" 2>&1
 [[ ! -s $events && $(<"$box/compares") == j ]]
 grep -q '未修改配置' "$box/same"

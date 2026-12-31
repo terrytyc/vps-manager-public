@@ -144,7 +144,7 @@ ui_actions() {
     done
 }
 xray_selfcheck() {
-    local FAILED_CHECKS=0 QUIET_REALITY=1
+    local FAILED_CHECKS=0
     lock_manager read
     require_v2
     ui_title 'Xray 管理 > 配置与入口自检'
