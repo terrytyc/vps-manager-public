@@ -186,6 +186,17 @@ cb_ui_point() {
         esac
     done
 }
+cb_retry_options() {
+    local key=$1 count=$2 state=$3
+    if [[ $state == rollback:* ]]; then
+        ui_options "$key" "核对中断的文件替换（已选 $count 项）"
+        ui_nav_line '' '  原件尚在暂存目录，核对完成前保留恢复记录。'
+    else
+        if ((count)); then ui_options "$key" "预览恢复（已选 $count 项）"; fi
+        if [[ $state != none ]]; then ui_options 2 '放弃重试记录（保留备份）'; fi
+    fi
+    ui_options 0 '返回上一级'
+}
 cb_ui_pick() {
     local UI_FOCUS='' CB_RESTORE_NOTES='' retry_op state
     local action=$1 title id selection scope page=0 size=9 back_to_list rc
@@ -215,27 +226,30 @@ cb_ui_pick() {
         fi
         CB_RESTORE_NOTES=$(<"$WORK/scope-warnings")
         if [[ $scope == 'retry: '* || $state != none ]]; then
+            # 读取范围期间记录可能被清除。普通组件列表不能代替上次勾选的范围。
+            if [[ ( -t 0 && $state == none ) || ( $scope && $scope != 'retry: '* ) ]]; then
+                die '恢复进度已变化，请重新选择。'
+            fi
             ui_page '恢复备份 > 待重试'
             ui_restore_point '恢复点' "$id"
             printf '%s\n\n' "$CB_RESTORE_NOTES"
             UI_FOCUS=0
-            if [[ $scope == 'retry: '* ]]; then
+            retry_parts=()
+            if [[ $scope ]]; then
                 read -r -a retry_parts <<<"${scope#retry: }"
-                ui_options 9 "预览恢复（已选 ${#retry_parts[@]} 项）"
-                UI_FOCUS=9
-            elif [[ $scope ]]; then
-                ui_options 9 '重新选择原范围'
                 UI_FOCUS=9
             fi
-            if [[ $state != none ]]; then ui_options 2 '放弃重试记录（保留备份）'; fi
-            ui_options 0 '返回上一级'
+            cb_retry_options 9 "${#retry_parts[@]}" "$state"
             ui_choice retry_op
             case $retry_op in
                 0) UI_FOCUS=$selection; continue ;;
-                2) [[ $state != none ]] || die '没有可放弃的重试记录。'
+                2) [[ $state != none && $state != rollback:* ]] || die '没有可放弃的重试记录。'
                    cb_single_abandon "$id" "$state"; return ;;
                 9) [[ $scope ]] || die '上次选择的组件当前不可用。'
-                   if [[ $scope == 'retry: '* ]]; then cb_restore "$id" "${retry_parts[@]}"; return; fi ;;
+                   if [[ $state != none && $(cb_engine retry-state "$id") != "$state" ]]; then
+                       die '恢复进度已变化，请重新选择。'
+                   fi
+                   cb_restore "$id" "${retry_parts[@]}"; return ;;
                 *) die '未完成的恢复只能重试原范围。' ;;
             esac
         fi
@@ -280,8 +294,9 @@ ui_restore_point() {
 }
 
 cb_ui_mix_resume() {
-    local spec=$1 item key label op UI_FOCUS=''
+    local spec=$1 item key label op state UI_FOCUS=''
     local -a pairs selected=()
+    state=$(cb_engine mix-state "$spec") || return 1
     IFS=, read -r -a pairs <<<"${spec#mix:}"
     ui_page '按组件恢复 > 待重试'
     printf '  上次恢复未完成，来源已锁定。\n\n'
@@ -292,11 +307,15 @@ cb_ui_mix_resume() {
         ui_restore_point "$label" "${item#*=}"
     done
     printf '\n'
-    ui_options 1 '继续恢复' 2 '放弃重试记录' 0 '返回上一级'
+    cb_retry_options 1 "${#selected[@]}" "$state"
     ui_choice op
+    if [[ $op != 0 && $(cb_engine mix-state "$spec") != "$state" ]]; then
+        die '恢复进度已变化，请重新选择。'
+    fi
     case $op in
         1) cb_restore "$spec" "${selected[@]}" ;;
-        2) cb_mix_abandon "$spec" ;;
+        2) [[ $state != rollback:* ]] || die '请先核对中断的文件替换。'
+           cb_mix_abandon "$spec" ;;
         0) return 0 ;;
         *) ui_warn '无效选项' ;;
     esac

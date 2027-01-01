@@ -128,11 +128,29 @@ with tempfile.TemporaryDirectory(prefix="cb-ui-") as base:
     data = archived.read_bytes()
     archived.write_bytes(b"bad")
     assert "未缩小恢复范围" in invoke("cb_available " + good + " restore", success=False)
+    # 备份包不可用时仍须能找到中断现场。取消核对不执行回退。
+    marker.write_text(json.dumps(dict(record, publishing=[["nginx"]])))
+    screen("cb_ui_restore", [
+        ("", "Esc", ["按恢复点恢复"]),
+        ("1", "Esc", ["北京时间"]),
+        ("3", "Esc", ["核对中断的文件替换", "核对完成前保留恢复记录"]),
+        ("9", "[y/N]", ["先回退中断的文件替换"]),
+        ("n", "Esc", ["已保留原件和进度"]),
+    ])
+    assert json.loads(marker.read_text())["publishing"] and config.read_text() == "changed"
     archived.write_bytes(data)
     marker.write_text(json.dumps(dict(record, source="0" * 64)))
     assert "上次勾选范围" in invoke("cb_restore " + good + " nginx bark <<<y", success=False)
     marker.write_text(json.dumps(record))
     print("PASS 原勾选项不可用时阻止缩小范围，备份来源不一致时拒绝重试")
+    # 模拟读取进度后、查询范围前重试记录消失。不得回退到全选组件。
+    screen("cb_available(){ echo 'nginx bark system'; }; cb_ui_restore", [
+        ("", "Esc", ["按恢复点恢复"]),
+        ("1", "Esc", ["北京时间"]),
+        ("3", "按任意键继续", ["恢复进度已变化"]),
+        (" ", "Esc", ["按恢复点恢复"]),
+    ])
+    assert json.loads(marker.read_text()) == record
     screen("cb_ui_restore", [
         ("", "Esc", ["按恢复点恢复"]),
         ("1", "Esc", ["北京时间"]),
@@ -162,6 +180,21 @@ with tempfile.TemporaryDirectory(prefix="cb-ui-") as base:
     assert config.read_text() == database.read_text() == "valid"
     archived.write_bytes(data)
     print("PASS 放弃单点重试先核对进度，取消保留记录，组件包损坏时仍能只清记录")
+    config.write_text("changed")
+    (case / "interrupt").touch()
+    invoke(f"cb_restore mix:nginx={good},bark={good} nginx bark <<<y", success=False)
+    mixed = store / ".restore-mix.json"
+    start = [("", "Esc", ["按组件恢复"]),
+             ("2", "Esc", ["预览恢复", "已选 2 项", "放弃重试记录", "保留备份"])]
+    screen("cb_ui_restore", start + [("1", "[y/N]", ["发布前", good]), ("n", "Esc", ["已取消恢复"])])
+    # 在重试页等待选择时改写合成记录，旧页面不得继续。
+    changed = 'ui_choice(){ echo >>"$live/root/bak/components/.restore-mix.json"; printf -v "$1" 1; }'
+    assert "恢复进度已变化" in invoke(changed + "; cb_ui_mix", success=False)
+    assert mixed.exists() and config.read_text() == "changed"
+    screen("cb_ui_restore", start + [("2", "[y/N]", ["放弃重试"]), ("y", "按任意键继续", ["已清除组合恢复进度"]),
+                                     (" ", "Esc", ["按组件恢复"])])
+    assert not mixed.exists() and archived.read_bytes() == data
+    print("PASS 单点进度变化停止重试，组合重试仍用 1 预览、2 放弃并保留备份")
     (store / good / "nginx.tar.gz").write_bytes(b"bad")
     screen("cb_ui_restore", [
         ("", "Esc", ["按组件恢复"]),

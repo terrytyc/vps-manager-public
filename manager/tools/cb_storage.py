@@ -68,12 +68,17 @@ def owned(path,folder=False):
         '备份路径必须由当前管理员独占，目录 700，文件 600')
 def parents(p):
     need(p.is_absolute() and p.resolve(strict=False)==p, '目录含软链接，操作已停止')
+def flush_dir(p):
+    fd=os.open(p,os.O_DIRECTORY|os.O_NOFOLLOW)
+    try:os.fsync(fd)
+    finally:os.close(fd)
 def atom(p,data):
     fd,t=tempfile.mkstemp(dir=p.parent,prefix='.writing-')
     try:
         with os.fdopen(fd,'w') as f:
             f.write(jsonstr(data)+'\n'); f.flush(); os.fsync(f.fileno())
         os.replace(t,p)
+        flush_dir(p.parent)
     finally:
         P(t).unlink(missing_ok=True)
 def check_policy(d):
@@ -121,9 +126,9 @@ def available():
         else: ok=all(os.path.lexists(root/n) for n in required[c])
         if ok:ret.append(c)
     return ret
-def scan(home,c,only=None):
-    def walk(p):
-        name=str(p.relative_to(home))
+def scan(home,c,only=None,physical=None):
+    # 核对暂存副本时仍按受管路径计算摘要和验证软链接。
+    def walk(p,name):
         if exclude(c,name):return
         st=p.lstat()
         mode=stat.S_IMODE(st.st_mode)
@@ -136,13 +141,13 @@ def scan(home,c,only=None):
         valid_path(c,name,typ,to)
         yield name,typ,mode,to
         if typ=='d':
-            for child in sorted(p.iterdir()): yield from walk(child)
+            for child in sorted(p.iterdir()): yield from walk(child,name+'/'+child.name)
     if only is not None:need(only in monitored(c))
     for n in monitored(c):
         if only is not None and n!=only:continue
-        p=home/n
+        p=physical or home/n
         parents(p.parent)
-        if os.path.lexists(p): yield from walk(p)
+        if os.path.lexists(p): yield from walk(p,n)
 def filehash(path):
     h=hashlib.sha256()
     with path.open('rb') as f:
@@ -175,10 +180,10 @@ def bark_state(home):
         sha=hashlib.sha256(buf)
         for block in iter(lambda:f.read(1024*1024),b''):sha.update(block)
     return digest([sha.hexdigest(),stat.S_IMODE(db.stat().st_mode),stat.S_IMODE(db.parent.stat().st_mode)])
-def record(home,c,tar=None,only=None):
+def record(home,c,tar=None,only=None,physical=None):
     rows=[]
-    for n,t,m,l in scan(home,c,only):
-        p=home/n
+    for n,t,m,l in scan(home,c,only,physical):
+        p=home/n if physical is None else physical/P(n).relative_to(only)
         if t=='f':
             before=p.stat()
             h=filehash(p)
@@ -495,7 +500,14 @@ def space_report(deep):
     print(*fields,sep='|')
 
 def restore_record(i):
-    return store/('.restore-'+i+'.json')
+    return store/('.restore-'+('mix' if i.startswith('mix:') else i)+'.json')
+def require_settled(p):
+    # 未完成交换时，恢复记录是原件所在位置的唯一索引。
+    owned(p)
+    need('publishing' not in json.loads(p.read_text()),'文件发布中断，请先按原范围重试，不能丢弃进度或删除恢复点。')
+def retry_state(p):
+    owned(p)
+    return ('rollback:' if 'publishing' in json.loads(p.read_text()) else '')+filehash(p)
 # 组合仅引用已有组件包，不生成中间恢复点。来源与组件严格一一对应。
 def mix_ids(spec):
     need(isinstance(spec,str) and spec.startswith('mix:'),'组合恢复记录异常')
@@ -576,6 +588,7 @@ def restore_scope(d,cs):
     chosen=record.get('selected')
     need(type(chosen)==list and choose(chosen)==chosen and set(chosen)<=set(d['parts']),'上次勾选范围记录异常')
     print('  仅重试上次勾选的组件  '+'、'.join(names[c] for c in chosen),file=sys.stderr)
+    if 'publishing' in record:return ['rollback:']+chosen
     need(set(chosen)<=set(cs),'上次选择的组件当前不可用，未缩小恢复范围。')
     return ['retry:']+chosen
 def delete_state(i):
@@ -809,6 +822,7 @@ def comparison(d,cs,sysinfo,source):
     if db and op=='preview':
         state['bark'][trees['bark'][0]]=db
         plan['retry_version']=digest([d,state])
+    if op in ('apply','seed','seed-retained'):plan['before']=state
     return plan
 def swap_paths(a,b):
     # 每个暂存区和目标都在同一目录下。新增、移除和替换均可用相同操作撤回。
@@ -840,8 +854,72 @@ def rights(c,n,target):
         for p in target.glob('.xray-pair.*/private.key'):
             need(regular(p))
             if os.environ.get('CB_XRAY_REMOVED')!='1':shutil.chown(p,group='xray')
+def sync_targets(paths):
+    # 暂存文件、旧件与目录交换必须先于进度落盘。每个涉及的文件系统只刷一次。
+    libc=ctypes.CDLL(None,use_errno=True)
+    for folder in {p.stat().st_dev:p for p in paths}.values():
+        fd=os.open(folder,os.O_DIRECTORY|os.O_NOFOLLOW)
+        try:
+            if libc.syncfs(fd):
+                err=ctypes.get_errno()
+                raise OSError(err,os.strerror(err))
+        finally:os.close(fd)
+
+def item_hash(c,n,p):
+    if n=='@policy':
+        if not os.path.lexists(p):return None
+        owned(p)
+        return filehash(p)
+    return groups(record(root,c,only=n,physical=p)).get(n)
+
+def exchanged(c,n,dst,obj,old,new):
+    pair=item_hash(c,n,dst),item_hash(c,n,obj)
+    if pair==(new,old):return True
+    need(pair==(old,new),f'{dst} 或暂存副本已变化，保留现场，请核对 {obj.parent}。')
+    return False
+
+def rollback(d,state,cs):
+    # 不依赖进程内的计数器。中断在交换之前、之后、甚至回退中途都按同一规则判断。
+    p=restore_record(d['id'])
+    owned(p)
+    need(filehash(p)==state,'恢复进度已变化，请重新预览。')
+    r=json.loads(p.read_text())
+    need(r['phase']=='preparing' and r['selected']==cs and
+         r['source']==digest([d['id'],{c:d['parts'][c] for c in cs}]),'恢复点或勾选范围已变化。')
+    rows=r.pop('publishing')
+    need(isinstance(rows,list) and rows)
+    boxes=set(); seen=set(); undo=[]
+    for c,n,name,old,new in rows:
+        need(c in cs and (n in monitored(c) or (c,n)==('system','@policy')))
+        need(re.fullmatch(r'\.component-[a-z0-9_]{8}',name) and n not in seen and old!=new)
+        dst=policy if n=='@policy' else root/n
+        parents(dst.parent)
+        box=dst.parent/name
+        owned(box,True)
+        need(box not in boxes and stat.S_IMODE(box.stat().st_mode)==0o700 and
+             all(x.name=='new' for x in box.iterdir()))
+        boxes.add(box); seen.add(n)
+        item=(c,n,dst,box/'new',old,new)
+        if exchanged(*item):undo.append(item)
+    # 整批核对通过后才开始回退，交换前再确认单项未变。
+    for c,n,dst,obj,old,new in reversed(undo):
+        if exchanged(c,n,dst,obj,old,new):swap_paths(obj,dst)
+    sync_targets(boxes)
+    r['rolled_back']=True
+    atom(p,r)
+    for box in boxes:erase(box)
+
 def publish(d,home,plan,seed=False,retain=False):
-    pending=[]; work=set(); applied=[]
+    pending=[]; work=set()
+    p=restore_record(d['id'])
+    progress=None; keep=False
+    if os.path.lexists(p):
+        require_settled(p)
+        progress=json.loads(p.read_text())
+        need(progress['phase']=='preparing' and progress['source']==plan['source'] and
+             progress['selected']==plan['selected'] and progress['op']==op,'恢复进度与当前计划不一致。')
+    elif not base:
+        need(plan['diff']=={'system':['@policy']},'未保存恢复进度，未写入。')
     try:
         for c,nodes in plan['diff'].items():
             for n in nodes:
@@ -868,37 +946,55 @@ def publish(d,home,plan,seed=False,retain=False):
                                     else:shutil.copy2(old,new)
                     else:shutil.copy2(src,obj)
                     if not base:rights(c,n,obj)
-                pending.append((c,n,dst,obj))
+                pending.append((c,n,dst,obj,plan['before'][c].get(n),d['parts'][c]['roots'].get(n)))
         change=plan['policy_change']
         if change:
             box=P(tempfile.mkdtemp(dir=store,prefix='.component-'))
             work.add(box)
             atom(box/'new',check_policy(change['after']))
-            pending.append(('system','@policy',policy,box/'new'))
-        for c,n,dst,obj in pending:
-            if n=='@policy':need(read_policy()==change['before'],'备份策略已变化，请重新预览')
+            need(read_policy()==change['before'],'备份策略已变化，请重新预览')
+            pending.append(('system','@policy',policy,box/'new',
+                            item_hash('system','@policy',policy),filehash(box/'new')))
+        if pending:
+            sync_targets(work)
+            keep=True
+            if progress:
+                rows=[[c,n,obj.parent.name,old,new] for c,n,_,obj,old,new in pending]
+                atom(p,dict(progress,publishing=rows))
+        for c,n,dst,obj,old,new in pending:
+            need(item_hash(c,n,dst)==old,'发布期间目标已变化，请重新预览。')
             swap_paths(obj,dst)
-            applied.append((c,n,dst,obj))
-        for c,changed in plan['diff'].items():
-            actual=groups(record(root,c))
-            need(all(actual.get(n)==d['parts'][c]['roots'].get(n) for n in changed
-                     if not (seed and n.startswith('etc/systemd/system/')) and
-                     not (retain and n==trees['bark'][0] and regular(root/n/'bark.db'))),names[c]+' 写入后内容不一致')
-        if change:need(read_policy()==change['after'],'备份策略写入后校验失败')
-    except BaseException:
-        # 只回退本轮已发布且内容仍与候选一致的路径。遇到外部变更时留下原件供核对。
-        work.difference_update(obj.parent for _,_,_,obj in applied)
-        for c,n,dst,obj in reversed(applied):
-            try:
-                if n=='@policy':need(regular(policy) and read_policy()==change['after'])
-                else:need(groups(record(root,c,only=n)).get(n)==d['parts'][c]['roots'].get(n))
-                swap_paths(obj,dst)
-                work.add(obj.parent)
-            except (Invalid,OSError,ValueError,RuntimeError):
-                print(f'  未能回退 {dst}，请核对现场及暂存目录 {obj.parent}',file=sys.stderr)
+        for c,n,dst,obj,old,new in pending:
+            need(item_hash(c,n,dst)==new,names[c]+' 写入后内容不一致')
+        sync_targets(work)
+    except Exception:
+        # 普通错误也按实际文件判断，避免在交换与记录之间中断时丢掉原件。
+        if keep:
+            failed=False
+            for item in reversed(pending):
+                _,_,dst,obj,_,_=item
+                try:
+                    if exchanged(*item):swap_paths(obj,dst)
+                except (Invalid,OSError,ValueError,RuntimeError):
+                    failed=True
+                    work.discard(obj.parent)
+                    print(f'  未能回退 {dst}，请核对现场及暂存目录 {obj.parent}',file=sys.stderr)
+            if progress and not failed:
+                sync_targets(work)
+                atom(p,progress)
+            keep=failed and bool(progress)
         raise
+    else:
+        if progress:
+            progress['phase']='services'
+            progress.pop('rolled_back',None)
+            progress.pop('pausing',None)
+            progress.pop('policy_change',None)
+            atom(p,progress)
+        keep=False
     finally:
-        for t in work:erase(t)
+        if not keep:
+            for t in work:erase(t)
 retained=root/'etc/xray/manager/uninstalled.json'
 def has_services(light=False):
     paths=(*monitored('xray'),files['agh'][1])
@@ -924,6 +1020,9 @@ def main():
     if os.path.lexists(store):owned(store,True)
     elif op in ('save','policy-write','retained-backup'):
         store.mkdir(mode=0o700,parents=True)
+    # 不把中断现场备份成正常恢复点，也不允许其他恢复覆盖尚未核对的原件。
+    if op in ('save','policy-write','preview','apply','recheck','seed','seed-retained'):
+        for marker in store.glob('.restore-*.json'):require_settled(marker)
     if op=='bark-stamp':
         db=root/'var/lib/bark-server/bark.db'
         parents(db.parent)
@@ -943,9 +1042,10 @@ def main():
         spec=pending_mix()
         need(spec and spec==args[0],'组合恢复记录已变更，请重新进入菜单。')
         p=restore_record('mix')
-        if op=='mix-state':print(filehash(p))
+        if op=='mix-state':print(retry_state(p))
         else:
             need(len(args)==2 and filehash(p)==args[1],'组合恢复进度已变更，记录已保留。')
+            require_settled(p)
             p.unlink()
     elif op=='policy':print(jsonstr(read_policy()))
     elif op=='policy-write':
@@ -1004,14 +1104,17 @@ def main():
     else:
         i,*rest=args
         restoring=op in ('preview','apply','recheck','seed','seed-retained')
-        if restoring and i.startswith('mix:'):
+        if (restoring or op=='rollback') and i.startswith('mix:'):
             d=mix_load(i)
         else:
             d=load(i)
             if restoring:
                 spec=pending_mix()
                 if spec:need(i not in mix_ids(spec).values(),'该恢复点正在组合恢复中，请先处理重试。')
-        if op=='unpack-cert':
+        if op=='rollback':
+            state,*parts=rest
+            rollback(d,state,choose(parts))
+        elif op=='unpack-cert':
             need('acme' in d['parts'] and rest[1:] in ([],['stack']))
             scratch=P(rest[0])
             parents(scratch);owned(scratch,True)
@@ -1043,15 +1146,18 @@ def main():
                     if inf['network']:print('    网络调优  '+' / '.join(v for v in ('bbr','fq') if v in inf['network'].values()))
                     pol=inf['policy']
                     print(f"    自动备份  每个组件保留 {pol['keep']} 份，去重"+('开启' if pol['dedup'] else '关闭'))
+        elif op=='retry-state' and os.path.lexists(restore_record(i)):print(retry_state(restore_record(i)))
         elif op in ('delete-state','retry-state'):print(delete_state(i))
         elif op=='abandon-single':
             state=delete_state(i)
             need(state!='none' and rest==[state],'恢复进度已变化，未清除。请重新选择。')
+            require_settled(restore_record(i))
             restore_record(i).unlink()
         elif op=='delete':
             # 菜单确认期间可能建立新记录或完成另一轮重试，在管理锁内重新核对。
             state=delete_state(i)
             need(state==(rest[0] if rest else 'none'),'未完成的恢复记录已变化或未经确认，未删除。请重新选择。')
+            if state!='none':require_settled(restore_record(i))
             drop(d,choose(d['parts']))
             if state!='none':restore_record(i).unlink()
         elif op=='verify':

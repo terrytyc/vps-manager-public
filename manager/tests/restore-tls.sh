@@ -151,6 +151,43 @@ cb_pending_update '.services.agh_host="wrong.example"'
 if cb_retry_services xray acme; then exit 1; fi
 echo 'PASS 证书引用及核验域名随应用记录保存，重试兼容旧记录'
 
+(
+    # 文件已发布，记录可能还在 preparing。重试时不能让 Xray 故障阻止恢复原先运行的服务。
+    tmp=$box/interrupted pending=$box/interrupted/pending
+    mkdir "$tmp"
+    : >"$tmp/sys-values"
+    systemctl() {
+        case $* in
+            'is-active --quiet xray') : ;;
+            'is-active --quiet AdGuardHome'|'is-active --quiet bark-server') [[ -f $tmp/$3 ]] ;;
+            'start AdGuardHome'|'start bark-server') echo "$*" >>"$events"; touch "$tmp/$2" ;;
+            'restart xray') echo "$*" >>"$events"; return 1 ;;
+            *) exit 92 ;;
+        esac
+    }
+    agh_release_cert_access() { :; }
+    agh_check_as_user() { echo check >>"$events"; [[ $fault != config ]]; }
+    for fault in preparing services config inactive running; do
+        : >"$events"
+        rm -f "$tmp/AdGuardHome" "$tmp/bark-server"
+        phase=services action=pause
+        if [[ $fault == preparing ]]; then phase=preparing; fi
+        if [[ $fault == inactive ]]; then action=inactive; fi
+        if [[ $fault == running ]]; then touch "$tmp/AdGuardHome" "$tmp/bark-server"; fi
+        jq -n --arg phase "$phase" --arg a "$action" \
+            '{phase:$phase,services:{xray:"restart",AdGuardHome:$a,"bark-server":$a}}' >"$pending"
+        cb_retry_services xray agh bark
+        if cb_activate xray agh bark; then exit 1; fi
+        cb_resume || :
+        case $fault in
+            config) [[ $(<"$events") == $'check\nstart bark-server' ]] ;;
+            inactive|running) [[ $(<"$events") == $'check\nrestart xray' ]] ;;
+            *) [[ $(<"$events") == $'check\nstart AdGuardHome\nstart bark-server\nrestart xray' ]] ;;
+        esac
+    done
+)
+echo 'PASS 发布后重试先恢复本轮暂停的服务，配置校验失败不启动 AGH，原本停用的服务保持停用'
+
 paused=1 cb_preflight "$target" acme
 grep -q 'AdGuardHome 未运行 → 保持停用' "$box/preview"
 [[ ${CB_SVC[AdGuardHome]} == inactive ]]

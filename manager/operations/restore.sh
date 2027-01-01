@@ -4,6 +4,24 @@ cb_daily_preflight() {
     if [[ $2 == 1 ]]; then mode=inspect; fi
     mkdir "$dir" && daily_plan "$dir" "$mode" && daily_plan_clean "$dir"
 }
+# 强杀后文件可能只替换了一部分。先在独立锁内核对和回退，再按原流程重新预览。
+cb_restore_rollback() (
+    local state svc
+    local -A CB_SVC=([prepare_record]=$pending)
+    state=$(sha256sum <"$tmp/pending") || exit 1
+    lock_manager
+    for svc in AdGuardHome "$BARK_SERVICE"; do
+        if jq -e --arg svc "$svc" '.services[$svc]=="pause" or .services[$svc]=="inactive"' "$tmp/pending" >/dev/null &&
+            systemctl is-active --quiet "$svc"; then
+            die "$svc 已重新启动，请先停止该服务，再按原范围重试。"
+        fi
+        if jq -e --arg svc "$svc" '.services[$svc]=="pause" and ((.pausing // [])|index($svc)!=null)' "$tmp/pending" >/dev/null; then
+            CB_SVC[stopped_$svc]=1
+        fi
+    done
+    cb_engine rollback "$id" "${state%% *}" "$@" || exit 1
+    cb_resume || die '原文件已回退，但暂停的服务未全部恢复，请核对服务状态。'
+)
 cb_restore() (
     local guard_dirty=0 mix_spec="" ref MODE=full summary system_files policy_changed partial
     local cb_network='' defer_prune=0 policy_only=0 retry_policy=0 seed_apps=0 keep_daily=0
@@ -18,8 +36,6 @@ cb_restore() (
     trap 'cb_resume || :; rm -rf -- "$tmp"' EXIT
     trap 'exit 1' HUP INT TERM
     src=$tmp/root
-    info=$(cb_sysinfo "$@") || exit 1
-    summary=$(cb_engine preview "$id" "$tmp" "$info" "$@") || die '备份校验或解包失败，未写入'
     cb_host=$(cb_root) || exit 1
     ui_title '恢复预览'
     if [[ $id == mix:* ]]; then
@@ -28,28 +44,40 @@ cb_restore() (
         IFS=',' read -r -a sources <<<"${id#mix:}"
         for ref in "${sources[@]}"; do ui_restore_point "$(cb_ui_name "${ref%%=*}")" "${ref#*=}"; done
     else
+        [[ $id =~ ^[0-9]{8}-[0-9]{6}\.[a-zA-Z0-9]{8}$ ]] || die '恢复点编号无效。'
         pending=$cb_host/root/bak/components/.restore-$id.json
         ui_restore_point '恢复点' "$id"
     fi
-    IFS='|' read -r MODE system_files at origin policy_changed partial cb_network cb_diff <<<"$summary"
-    if ((system_files)); then restore_mode=with-system; fi
-    if [[ $MODE == light ]]; then ui_row '部署模式' '轻量（不涉及站点和证书）'; fi
     if [[ -f $pending ]]; then
         [[ ! -L $pending && $(stat -c '%a:%u' "$pending") == 600:0 ]] || die '恢复执行记录属性异常'
         cp -- "$pending" "$tmp/pending" || exit 1
         command -v jq >/dev/null || install_preview_jq
+        if jq -e 'has("publishing")' "$tmp/pending" >/dev/null; then
+            ui_warn '上次恢复在写入文件时中断。将核对原件和暂存副本，遇到其他改动会停止。'
+            yesno '先回退中断的文件替换，再重新预览恢复？' n || { ui_feedback '已保留原件和进度。'; return 0; }
+            cb_restore_rollback "$@" || die '请保留恢复进度，核对上方提示后重试。'
+            cp -- "$pending" "$tmp/pending" || exit 1
+            log '  文件已回退，继续核对恢复点。'
+        fi
+    fi
+    info=$(cb_sysinfo "$@") || exit 1
+    summary=$(cb_engine preview "$id" "$tmp" "$info" "$@") || die '备份校验或解包失败，未发布新文件'
+    IFS='|' read -r MODE system_files at origin policy_changed partial cb_network cb_diff <<<"$summary"
+    if ((system_files)); then restore_mode=with-system; fi
+    if [[ $MODE == light ]]; then ui_row '部署模式' '轻量（不涉及站点和证书）'; fi
+    if [[ -f $tmp/pending ]]; then
         # 恢复点和重试记录各读一次，同时确定是否在发布前中断。
         summary=$(jq -er --slurpfile plan "$tmp/plan.json" '
             select(.selected==$plan[0].selected and .source==$plan[0].source and
             (.phase=="preparing" or .phase=="services" or .phase=="daily") and
             (.op=="apply" or .op=="seed" or .op=="seed-retained")) |
-            if .phase=="preparing" and (.prior==$plan[0].version or
+            if .phase=="preparing" and (.rolled_back==true or .prior==$plan[0].version or
                 .prior==($plan[0].retry_version // $plan[0].version)) then "replan"
             else select(.changed) | [.phase,.op,(.defer_prune==true),.bark,.changed] | join("|") end' "$tmp/pending") ||
             die '该恢复点有未完成操作，请按上次勾选范围重试。'
         if [[ $summary == replan ]]; then
             replan=1
-            log '  上次中断于发布前，原文件未变化，将重新生成恢复计划。'
+            log '  当前处于文件发布前的准备阶段，将按本机现状重新生成恢复计划。'
         else
             local deferred
             IFS='|' read -r retry operation deferred retained_db cb_diff <<<"$summary"
@@ -355,7 +383,8 @@ cb_restore() (
         cb_engine "$operation" "$id" "$tmp" "$info" "$@" || die '未能完成文件发布，请查看提示及变更前的恢复点'
         # 已替换的配置必须先以服务账号校验，失败时只允许通过待应用记录重试。
         if ((!fresh)) && [[ ${CB_SVC[stopped_AdGuardHome]:-} ]]; then CB_SVC[agh_check_pending]=1; fi
-        cb_pending_save services || die '文件已发布，阶段更新失败。准备记录已保留，请选择同一恢复点和范围重试。'
+        # 文件和服务阶段由归档引擎一并提交，无需在两个进程之间再写一次进度。
+        if ((!fresh)); then CB_SVC[prepare_record]=''; fi
     fi
     if [[ $retry == daily ]]; then :
     elif ((fresh)); then
@@ -388,8 +417,8 @@ cb_restore() (
         STATE_DIR=$cb_host$STATE_DIR cb_daily_restore "$at" "$src$STATE_DIR/daily.json" ||
             die '文件已恢复，计划应用失败。可选择同一恢复点和范围重试。'
     fi
-    rm -f -- "$pending"
     if [[ $operation == seed-retained ]]; then rm -f -- "$cb_host$STATE_DIR/uninstalled.json"; fi
+    rm -f -- "$pending" && sync "${pending%/*}" || die '恢复完成，但清理进度失败，请核对备份目录。'
     if ((!defer_prune)); then cb_engine finish-restore || log '  未清理过期自动备份，请核对策略。'; fi
     log '  组件恢复完成。'
 )

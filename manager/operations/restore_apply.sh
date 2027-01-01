@@ -158,8 +158,11 @@ cb_quiesce() {
         fi
     done
     for svc in "$BARK_SERVICE" AdGuardHome; do
+        if [[ ${CB_SVC[resume_$svc]:-} ]]; then CB_SVC[stopped_$svc]=1; fi
+    done
+    for svc in "$BARK_SERVICE" AdGuardHome; do
         [[ ${CB_SVC[$svc]:-} == pause ]] || continue
-        if [[ ${CB_SVC[resume_$svc]:-} ]]; then CB_SVC[stopped_$svc]=1; continue; fi
+        [[ ! ${CB_SVC[stopped_$svc]:-} ]] || continue
         # 在发出 stop 前持久化意图，避免请求已生效但进程中断时丢失运行状态。
         if [[ -n ${pending:-} ]]; then
             cb_pending_update --arg svc "$svc" '.pausing = ((.pausing // []) + [$svc] | unique)' || return 1
@@ -173,6 +176,11 @@ cb_resume() {
     local svc failed=0
     if ! declare -p CB_SVC >/dev/null 2>&1; then return 0; fi
     local pending=${CB_SVC[prepare_record]:-}
+    # 归档进程被单独强杀时 shell 仍会执行 EXIT，不能让服务写入半套文件。
+    if [[ $pending ]] && ! jq -e '.phase=="preparing" and (has("publishing")|not)' "$pending" >/dev/null; then
+        log '文件发布尚待核对，已暂停的服务暂不启动，请按原范围重试恢复。'
+        return 1
+    fi
     for svc in AdGuardHome "$BARK_SERVICE"; do
         [[ ${CB_SVC[stopped_$svc]:-} ]] || continue
         if [[ $svc == AdGuardHome && ${CB_SVC[agh_check_pending]:-} ]]; then failed=1; continue; fi

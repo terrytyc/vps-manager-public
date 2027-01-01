@@ -78,6 +78,12 @@ cb_available() {
     if [[ ${2:-} != restore ]]; then cb_engine available "$@"; return; fi
     local scope retry=0
     scope=$(cb_engine available "$1" restore) || return 1
+    # 中断时先找回本机原件。证书等候选内容在回退后重新预检。
+    if [[ $scope == 'rollback: '* ]]; then
+        if [[ ${3:-} == menu ]]; then printf 'retry: '; fi
+        printf '%s\n' "${scope#rollback: }"
+        return 0
+    fi
     if [[ $scope == 'retry: '* ]]; then retry=1; scope=${scope#retry: }; fi
     if [[ " $scope " == *' acme '* ]] && ! cb_acme_candidate "$1" >/dev/null 2>&1; then
         if ((retry)); then log '  上次选择的证书或续期文件不可用，已保留恢复进度。'; return 1; fi
@@ -295,6 +301,10 @@ cb_mix_abandon() {
     cb_engine abandon-mix "$spec" "$state" || return 1
     log '  已清除组合恢复进度。'
 }
+# 写入次序决定断电后能从哪一步继续。先刷内容，原子改名，再刷上级目录。
+cb_pending_commit() {
+    sync "$1" && mv -fT -- "$1" "$pending" && sync "${pending%/*}"
+}
 cb_pending_save() {
     local phase=$1 k v output
     local -a fields=() resume=()
@@ -318,7 +328,7 @@ cb_pending_save() {
           + (if $phase=="preparing" and $plan[0].policy_change then {policy_change:$plan[0].policy_change} else {} end)
           + (if $resume=="" then {} else {pausing:($resume|split(" "))} end)
           + (if $mix=="" then {} else {mix:$mix} end)' \
-        "${fields[@]}" >"$output" || ! mv -fT -- "$output" "$pending"; then
+        "${fields[@]}" >"$output" || ! cb_pending_commit "$output"; then
         rm -f -- "$output"; return 1
     fi
     # EXIT 可能在下层函数内执行。只跟踪实际写入的准备记录，发布后按服务阶段重试。
@@ -336,7 +346,7 @@ cb_service_stamp() {
 cb_pending_update() {
     local output
     output=$(mktemp "$pending.XXXXXXXX") || return 1
-    if ! jq "$@" "$pending" >"$output" || ! mv -fT -- "$output" "$pending"; then
+    if ! jq -e "$@" "$pending" >"$output" || ! cb_pending_commit "$output"; then
         rm -f -- "$output"; return 1
     fi
 }
@@ -373,6 +383,13 @@ cb_retry_services() {
     for svc in xray nginx AdGuardHome "$BARK_SERVICE"; do
         case ${CB_SVC[$svc]:-} in
             ''|inactive) continue ;;
+            pause)
+                # 沿用首次发布的恢复顺序。代理核验失败也要恢复本轮暂停的服务。
+                [[ $svc == AdGuardHome || $svc == "$BARK_SERVICE" ]] || return 1
+                if ! systemctl is-active --quiet "$svc"; then
+                    if [[ $svc == AdGuardHome ]]; then CB_SVC[agh_check_pending]=1; fi
+                    CB_SVC[stopped_$svc]=1
+                fi ;;
             *)
                 if ! systemctl is-active --quiet "$svc"; then
                     CB_SVC[$svc]=start

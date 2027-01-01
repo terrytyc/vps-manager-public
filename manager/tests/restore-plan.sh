@@ -53,27 +53,35 @@ echo 'PASS 策略写入拒绝缺失、空值、格式错误或已变化的旧策
     cb_xray_removed() { return 1; }
     args=("$point" "$box/plan" '{"time":"none","ufw":[]}' bark system)
     cb_engine preview "${args[@]}" >/dev/null
-    for fault in failure changed linked; do (
+    inject_fault() (
+        local fault=$1 rc
+        shift
         vps_engine() {
             python3 -IB - "${@:2}" "$fault" <<'PY'
-import os, runpy, sys
+import os, runpy, signal, sys
 from pathlib import Path
 root = Path(sys.argv[1])
 scenario = sys.argv.pop()
+trigger = "etc/xray/manager/notify.json" if scenario == "rollback" else "root/bak/components/policy.json"
 def fault(event, args):
-    if event == "os.rename" and args[1] == str(root / "root/bak/components/policy.json"):
+    if event == "os.rename" and args[1] == str(root / trigger):
         assert (root / "var/lib/bark-server/bark.db").read_text().strip() == "archive"
         unit = root / "etc/systemd/system/bark-server.service"
         if scenario == "changed": unit.write_text("external")
         if scenario == "linked": os.link(unit, root / "external")
-        print("fault-injected", file=sys.stderr)
+        print("fault-injected", file=sys.stderr, flush=True)
+        if scenario in ("kill", "rollback"): os.kill(os.getpid(), signal.SIGKILL)
         raise OSError("synthetic write failure")
 sys.addaudithook(fault)
 runpy.run_path("tools/cb_storage.py", run_name="__main__")
 PY
         }
-        if cb_engine apply "${args[@]}" 2>"$box/fault"; then exit 1; fi
+        if cb_engine "$@" 2>"$box/fault"; then exit 1; else rc=$?; fi
+        if [[ $fault == kill || $fault == rollback ]]; then [[ $rc == 137 ]]; fi
         grep -q fault-injected "$box/fault"
+    )
+    for fault in failure changed linked; do (
+        inject_fault "$fault" apply "${args[@]}"
         [[ $(<"$db") == current && $(<"$notify") == current && ! -e $flags && ! -e $store/policy.json ]]
         if [[ $fault != failure ]]; then
             grep -Fq "未能回退 $unit" "$box/fault"
@@ -89,6 +97,93 @@ PY
     cb_engine apply "${args[@]}"
     [[ $(<"$db") == archive && $(<"$unit") == archive && ! -e $notify && -s $flags && $(cb_policy) == "$next" ]]
     echo 'PASS 多项恢复发布失败后回退原文件和目录，保留原计划可重试'
+
+    # 只强杀临时主机的归档子进程。其余文件已交换，策略尚未落盘，不能靠异常处理回退。
+    source operations/restore.sh
+    source operations/restore_apply.sh
+    BARK_SERVICE=bark-server
+    lock_manager() { echo locked >>"$box/events"; }
+    systemctl() {
+        case $* in
+            'is-active --quiet bark-server') [[ -e $box/running ]] ;;
+            'start bark-server') touch "$box/running"; echo started >>"$box/events" ;;
+            *) exit 92 ;;
+        esac
+    }
+    for spec in "$point" "mix:bark=$point,system=$point"; do (
+        pending=$store/.restore-$point.json mix_spec='' abandon=abandon-single
+        if [[ $spec == mix:* ]]; then pending=$store/.restore-mix.json; mix_spec=$spec; abandon=abandon-mix; fi
+        echo current >"$db"; echo current >"$unit"; echo current >"$notify"
+        rm "$flags" "$store/policy.json"
+        tmp=$(mktemp -d "$box/interrupted.XXXXXXXX")
+        args=("$spec" "$tmp" '{"time":"none","ufw":[]}' bark system)
+        cb_engine preview "${args[@]}" >/dev/null
+        origin=$(jq -er .source "$tmp/plan.json")
+        cb_diff='bark system' operation=apply retained_db=''
+        : >"$tmp/sys-values"
+        declare -A CB_SVC=([bark-server]=pause [resume_bark-server]=1)
+        rm -f "$box/running" "$box/events"
+        cb_pending_save preparing
+        inject_fault kill apply "${args[@]}"
+        CB_SVC[stopped_bark-server]=1
+        if cb_resume 2>"$box/log"; then exit 1; fi
+        [[ ! -e $box/running ]]
+        unset CB_SVC
+        jq -e '.phase=="preparing" and .publishing' "$pending" >/dev/null
+        [[ $(stat -c %a "$pending") == 600 ]]
+        [[ $(<"$db") == archive && $(<"$unit") == archive && ! -e $notify && -s $flags && ! -e $store/policy.json ]]
+        state=$(sha256sum <"$pending" | cut -d' ' -f1)
+        if cb_engine "$abandon" "$spec" "$state" 2>"$box/log"; then exit 1; fi
+        if cb_engine delete "$point" "$state" 2>"$box/log"; then exit 1; fi
+        if cb_engine save manual '' "$info" bark system 2>"$box/log"; then exit 1; fi
+        if [[ ! $mix_spec ]]; then
+            [[ $(cb_available "$point" restore menu 2>/dev/null) == 'retry: bark system' ]]
+            [[ $(cb_available "$point" restore 2>/dev/null) == 'bark system' ]]
+        fi
+        if cb_engine rollback "$spec" "$state" bark 2>"$box/log"; then exit 1; fi
+        if cb_engine rollback "$spec" "$(printf '%064d' 0)" bark system 2>"$box/log"; then exit 1; fi
+        # 跳转到相同内容的链接也必须拒绝。外部修改不能被原件覆盖。
+        stage=("${unit%/*}"/.component-*)
+        [[ ${#stage[@]} == 1 && $(stat -c %a "${stage[0]}") == 700 ]]
+        mv "${stage[0]}" "$box/original"
+        ln -s "$box/original" "${stage[0]}"
+        if cb_engine rollback "$spec" "$state" bark system 2>"$box/log"; then exit 1; fi
+        [[ -L ${stage[0]} && $(<"$unit") == archive && $(<"$box/original/new") == current ]]
+        rm "${stage[0]}"; mv "$box/original" "${stage[0]}"
+        echo external >"$unit"
+        if cb_engine rollback "$spec" "$state" bark system 2>"$box/log"; then exit 1; fi
+        [[ $(<"$unit") == external && $(<"${stage[0]}/new") == current ]]
+        echo archive >"$unit"
+        # 回退已经撤销新建的计划，尚未恢复旧通知文件，再次强杀后不应反向重放已撤销项。
+        inject_fault rollback rollback "$spec" "$state" bark system
+        [[ ! -e $flags && ! -e $notify && $(<"$unit") == archive && $(<"$db") == archive ]]
+        # 走实际恢复入口。先取消，随后确认回退，并在重新预览时模拟重启后的规则变化。
+        ui_title() { :; }; ui_restore_point() { :; }; ui_warn() { :; }; ui_feedback() { :; }
+        ui_row() { :; }; cb_ui_names() { :; }; cb_ui_name() { :; }
+        stat() {
+            if [[ $* == "-c %a:%u $pending" ]]; then command stat -c '%a:0' "$pending"
+            else command stat "$@"; fi
+        }
+        yesno() { return 1; }
+        cb_restore "$spec" bark system >"$box/log" 2>&1
+        [[ ! -e $box/events && ! -e $box/running && ! -e $notify ]]
+        yesno() { return 0; }
+        cb_sysinfo() { echo '{"time":"none","ufw":["1234/tcp/4"]}'; }
+        cb_tcp_unset_plan() { return 1; }
+        if cb_restore "$spec" bark system >"$box/log" 2>&1; then exit 1; fi
+        grep -q '重新生成恢复计划' "$box/log"
+        [[ $(<"$box/events") == $'locked\nstarted' && -f $box/running ]]
+        jq -e '.phase=="preparing" and (has("publishing")|not)' "$pending" >/dev/null
+        [[ $(<"$db") == current && $(<"$unit") == current && $(<"$notify") == current && ! -e $flags && ! -e $store/policy.json ]]
+        args[1]=$(mktemp -d "$box/retry.XXXXXXXX")
+        cb_engine preview "${args[@]}" >/dev/null
+        cb_engine apply "${args[@]}"
+        jq -e '.phase=="services" and (has("publishing")|not)' "$pending" >/dev/null
+        [[ $(<"$db") == archive && $(<"$unit") == archive && ! -e $notify && -s $flags && $(cb_policy) == "$next" ]]
+        [[ -z $(find "$live" -name '.component-*' -print -quit) ]]
+        rm "$pending"
+    ); done
+    echo 'PASS 单点及组合恢复在发布和回退时两次遭 SIGKILL，拒绝链接及外部改动，回退后可重新发布'
 )
 daily_os_only
 daily_json >"$flags"
